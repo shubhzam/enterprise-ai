@@ -8,9 +8,6 @@ Enterprise AI is a learning project for building an enterprise knowledge copilot
 | --- | --- |
 | `apps/api/` | Python backend |
 | `apps/web/` | React frontend |
-| `apps/docs/` | Scaffolding design, verification criteria, and ZIP archive |
-
-[Scaffolding plan](apps/docs/scaffolding/01-scaffolding-planning.md) · [Techspec](apps/docs/scaffolding/02-scaffolding-techspec.md) · [Dataflow](apps/docs/scaffolding/03-scaffolding-dataflow.md) · [Scaffolding ZIP](apps/docs/scaffolding-docs.zip)
 
 ## Local setup
 

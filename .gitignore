@@ -16,3 +16,6 @@ node_modules/
 
 # macOS metadata
 .DS_Store
+
+# Local design documents and archives
+/apps/docs/
