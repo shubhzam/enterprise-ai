@@ -1,0 +1,18 @@
+[project]
+name = "enterprise-ai-api"
+version = "0.1.0"
+requires-python = ">=3.13.18,<3.14"
+dependencies = [
+    "alembic==1.20.1",
+    "fastapi==0.165.0",
+    "psycopg[binary]==3.3.9",
+    "pydantic==2.14.4",
+    "sqlalchemy[asyncio]==2.1.9",
+    "uvicorn==0.55.0",
+]
+
+[dependency-groups]
+dev = ["httpx==0.29.0", "pytest==9.2.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

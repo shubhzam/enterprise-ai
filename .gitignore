@@ -1,0 +1,18 @@
+# Local environment settings and credentials
+.env
+.env.*
+!.env.example
+
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Web dependencies and build output
+node_modules/
+/apps/web/dist/
+*.tsbuildinfo
+
+# macOS metadata
+.DS_Store
