@@ -1,6 +1,8 @@
 import { configureStore } from '@reduxjs/toolkit'
 import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react'
 
+import type { VerifiedUpload } from './uploadClient'
+
 const statusApi = createApi({
   reducerPath: 'statusApi',
   baseQuery: fetchBaseQuery({
@@ -15,10 +17,17 @@ const statusApi = createApi({
     readiness: build.query<unknown, void>({
       query: () => ({ url: 'ready', validateStatus: (response) => response.status === 200 }),
     }),
+    completeDocumentUpload: build.mutation<VerifiedUpload, string>({
+      query: (documentId) => ({
+        url: `api/documents/${documentId}/complete`,
+        method: 'POST',
+        timeout: 12_000,
+      }),
+    }),
   }),
 })
 
-export const { useHealthQuery, useReadinessQuery } = statusApi
+export const { useHealthQuery, useReadinessQuery, useCompleteDocumentUploadMutation } = statusApi
 
 export const store = configureStore({
   reducer: { [statusApi.reducerPath]: statusApi.reducer },

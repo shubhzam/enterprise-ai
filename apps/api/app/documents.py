@@ -1,0 +1,274 @@
+import base64
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from typing import Annotated, Literal
+from unicodedata import category
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.exc import DBAPIError
+
+from app.document_storage import DocumentStorage, StorageUnavailable, upload_headers
+from app.document_store import (
+    MAX_UPLOAD_BYTES,
+    MIN_UPLOAD_BYTES,
+    PDF_CONTENT_TYPE,
+    Document,
+    DocumentStore,
+)
+
+logger = logging.getLogger(__name__)
+UPLOAD_WINDOW = timedelta(minutes=5)
+
+
+@dataclass(frozen=True)
+class Principal:
+    actor_id: UUID
+    tenant_id: UUID
+    is_workspace_admin: bool
+
+
+async def get_principal() -> Principal | None:
+    return None
+
+
+class UploadError(Exception):
+    def __init__(self, status: int, code: str, document_id: UUID | None = None):
+        self.status = status
+        self.code = code
+        self.document_id = document_id
+        super().__init__(code)
+
+
+async def require_admin(principal: Annotated[Principal | None, Depends(get_principal)]) -> Principal:
+    if principal is None:
+        raise UploadError(401, "authentication_required")
+    if not principal.is_workspace_admin:
+        raise UploadError(403, "workspace_admin_required")
+    return principal
+
+
+class UploadRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            request_id = str(uuid4())
+            start = monotonic()
+            error = None
+            failure = {}
+            try:
+                response = await handler(request)
+                outcome = "ok"
+            except UploadError as exc:
+                error = exc
+            except RequestValidationError:
+                error = UploadError(422, "invalid_request")
+            except (DBAPIError, TimeoutError) as exc:
+                error = UploadError(503, "database_unavailable")
+                failure = {
+                    "dependency": "postgresql",
+                    "reason": "timeout" if isinstance(exc, TimeoutError) else "database_error",
+                }
+            except StorageUnavailable as exc:
+                error = UploadError(503, "storage_unavailable")
+                failure = {"dependency": "s3", "reason": exc.reason}
+
+            document_id = getattr(request.state, "document_id", None)
+            if error is not None:
+                outcome = error.code
+                body = {"code": outcome}
+                if error.document_id is not None:
+                    body["document_id"] = str(error.document_id)
+                response = JSONResponse(body, status_code=error.status)
+
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Request-ID"] = request_id
+            logger.log(
+                logging.WARNING if failure else logging.INFO,
+                "%s",
+                json.dumps(
+                    {
+                        "event": "document_upload",
+                        "operation": self.name,
+                        "request_id": request_id,
+                        "outcome": outcome,
+                        "http_status": response.status_code,
+                        "duration_ms": int((monotonic() - start) * 1000),
+                        **({"document_id": str(document_id)} if document_id is not None else {}),
+                        **failure,
+                    }
+                ),
+            )
+            return response
+
+        return handle
+
+
+class InitiateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    filename: str
+    size_bytes: Annotated[int, Field(strict=True, ge=MIN_UPLOAD_BYTES, le=MAX_UPLOAD_BYTES)]
+    sha256: Annotated[str, Field(min_length=44, max_length=44)]
+
+    @field_validator("filename")
+    @classmethod
+    def validate_filename(cls, filename: str) -> str:
+        if (
+            not filename.lower().endswith(".pdf")
+            or not filename[:-4].strip()
+            or any(char in "/\\" or category(char) in {"Cc", "Cs"} for char in filename)
+            or len(filename.encode("utf-8")) > 255
+        ):
+            raise ValueError("Expected a PDF basename of at most 255 UTF-8 bytes")
+        return filename
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, sha256: str) -> str:
+        try:
+            digest = base64.b64decode(sha256, validate=True)
+        except ValueError:
+            raise ValueError("Expected a Base64 SHA-256 digest") from None
+        if len(digest) != 32 or base64.b64encode(digest).decode("ascii") != sha256:
+            raise ValueError("Expected a canonical Base64 SHA-256 digest")
+        return sha256
+
+
+class UploadInstructions(BaseModel):
+    url: str
+    method: Literal["PUT"] = "PUT"
+    expires_at: datetime
+    headers: dict[str, str]
+
+
+class PendingUpload(BaseModel):
+    document_id: UUID
+    status: Literal["pending"] = "pending"
+    upload_deadline: datetime
+    upload: UploadInstructions
+
+
+class VerifiedUpload(BaseModel):
+    document_id: UUID
+    status: Literal["verified"] = "verified"
+    verified_at: datetime
+
+
+class ErrorResponse(BaseModel):
+    code: str
+    document_id: UUID | None = None
+
+
+def upload_storage(request: Request) -> DocumentStorage:
+    storage = request.app.state.document_storage
+    if storage is None:
+        raise StorageUnavailable("storage_unconfigured")
+    return storage
+
+
+def recorded_result(document: Document) -> VerifiedUpload | None:
+    if document.status == "rejected":
+        raise UploadError(409, "upload_rejected", document.id)
+    if document.verified_at is not None:
+        return VerifiedUpload(document_id=document.id, verified_at=document.verified_at)
+    return None
+
+
+router = APIRouter(prefix="/api/documents", tags=["documents"], route_class=UploadRoute)
+error_responses = {
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse},
+    409: {"model": ErrorResponse},
+    410: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
+Admin = Annotated[Principal, Depends(require_admin)]
+
+
+@router.post("/uploads", responses={201: {"model": PendingUpload}, **error_responses})
+async def initiate_upload(
+    admin: Admin,
+    payload: InitiateRequest,
+    idempotency_key: Annotated[UUID, Header()],
+    request: Request,
+    response: Response,
+) -> PendingUpload | VerifiedUpload:
+    document_id = uuid4()
+    now = datetime.now(UTC)
+    candidate = Document(
+        id=document_id,
+        tenant_id=admin.tenant_id,
+        created_by=admin.actor_id,
+        idempotency_key=idempotency_key,
+        object_key=f"tenants/{admin.tenant_id}/documents/{document_id}.pdf",
+        filename=payload.filename,
+        expected_content_type=PDF_CONTENT_TYPE,
+        expected_size_bytes=payload.size_bytes,
+        expected_sha256=base64.b64decode(payload.sha256),
+        status="pending",
+        created_at=now,
+        upload_deadline=now + UPLOAD_WINDOW,
+    )
+    store = DocumentStore(request.app.state.database)
+    document, created = await store.create_or_read(candidate)
+    request.state.document_id = document.id
+    if (
+        candidate.filename != document.filename
+        or candidate.expected_size_bytes != document.expected_size_bytes
+        or candidate.expected_sha256 != document.expected_sha256
+    ):
+        raise UploadError(409, "idempotency_conflict")
+
+    result = recorded_result(document)
+    if result is not None:
+        return result
+    if datetime.now(UTC) >= document.upload_deadline:
+        raise UploadError(410, "upload_window_expired", document.id)
+    signed = await upload_storage(request).sign(document)
+    if signed is None:
+        raise UploadError(410, "upload_window_expired", document.id)
+    response.status_code = 201 if created else 200
+    return PendingUpload(
+        document_id=document.id,
+        upload_deadline=document.upload_deadline,
+        upload=UploadInstructions(
+            url=signed.url, expires_at=signed.expires_at, headers=upload_headers(document)
+        ),
+    )
+
+
+@router.post("/{document_id}/complete", responses={404: {"model": ErrorResponse}, **error_responses})
+async def complete_upload(admin: Admin, document_id: UUID, request: Request) -> VerifiedUpload:
+    async for chunk in request.stream():
+        if chunk:
+            raise UploadError(422, "invalid_request")
+
+    store = DocumentStore(request.app.state.database)
+    document = await store.find(admin.tenant_id, document_id)
+    if document is None:
+        raise UploadError(404, "document_not_found")
+    request.state.document_id = document.id
+    result = recorded_result(document)
+    if result is not None:
+        return result
+    verification = await upload_storage(request).verify(document)
+    if verification == "missing":
+        if datetime.now(UTC) >= document.upload_deadline:
+            raise UploadError(410, "upload_window_expired", document.id)
+        raise UploadError(409, "upload_not_found", document.id)
+    document = await store.finish(document, None if verification == "verified" else verification)
+    result = recorded_result(document)
+    if result is None:
+        raise RuntimeError("Document verification did not produce a terminal state")
+    return result
