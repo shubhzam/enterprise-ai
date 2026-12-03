@@ -1,14 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { PdfSourceViewer, type Citation, type CitationIssue } from './PdfSourceViewer'
 import { workspaceHeaders, type UploadAuthorization } from './uploadClient'
 
 type SearchPage = {
-  items: {
-    document_id: string
-    filename: string
-    page_number: number
-    snippet: string
-  }[]
+  items: (Citation & { snippet: string })[]
   next_page: number | null
   limit_reached: boolean
 }
@@ -27,6 +23,8 @@ export function DocumentSearch({ auth, onAccessFailure }: {
 }) {
   const [draft, setDraft] = useState('')
   const [view, setView] = useState<SearchView>()
+  const [opened, setOpened] = useState<{ hit: Citation; trigger: HTMLButtonElement }>()
+  const [sourceIssue, setSourceIssue] = useState<{ hit: Citation; reason: CitationIssue }>()
   const pending = useRef<AbortController | null>(null)
   const query = draft.trim()
   const tooLong = Array.from(query).length > queryLimit
@@ -34,10 +32,22 @@ export function DocumentSearch({ auth, onAccessFailure }: {
 
   useEffect(() => () => pending.current?.abort(), [])
 
+  const closeSource = useCallback(() => setOpened(undefined), [])
+  const sourceAccessFailed = useCallback(() => {
+    closeSource()
+    setView(undefined)
+    onAccessFailure()
+  }, [closeSource, onAccessFailure])
+  const citationUnavailable = useCallback((hit: Citation, reason: CitationIssue) => {
+    setSourceIssue({ hit, reason })
+    closeSource()
+  }, [closeSource])
+
   async function search(query: string, page: number) {
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
+    setSourceIssue(undefined)
     setView({ query, page, status: 'loading' })
 
     try {
@@ -115,6 +125,26 @@ export function DocumentSearch({ auth, onAccessFailure }: {
                     <p className="text-sm text-slate-600">Page {hit.page_number}</p>
                   </div>
                   <p className="mt-1 text-sm wrap-anywhere text-slate-700">{hit.snippet}</p>
+                  <button type="button" className={`${button} mt-2`} onClick={(event) => {
+                    setSourceIssue(undefined)
+                    setOpened({ hit, trigger: event.currentTarget })
+                  }}>
+                    Open page {hit.page_number}
+                  </button>
+                  {sourceIssue?.hit === hit && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                      <p role="status">
+                        {sourceIssue.reason === 'stale'
+                          ? 'This search result is out of date.'
+                          : 'The original PDF or cited page is unavailable.'}
+                      </p>
+                      {sourceIssue.reason === 'stale' && (
+                        <button type="button" className={button} onClick={() => void search(view.query, view.page)}>
+                          Search again
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -135,6 +165,16 @@ export function DocumentSearch({ auth, onAccessFailure }: {
             </nav>
           )}
         </>
+      )}
+      {opened && (
+        <PdfSourceViewer
+          hit={opened.hit}
+          trigger={opened.trigger}
+          contextVersion={auth.context_version}
+          onClose={closeSource}
+          onAccessFailure={sourceAccessFailed}
+          onCitationIssue={citationUnavailable}
+        />
       )}
     </section>
   )

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from datetime import datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -114,10 +115,14 @@ def test_search_uses_current_workspace_admin_and_completed_verified_pages(run_id
                 assert "Harbor ledgers & notes" in acme_items[0]["snippet"]
                 hit, = (await search(acme, owner, "harbor"))["items"]
                 assert hit["document_id"] == str(acme_id) and hit["page_number"] == 2
-                assert (await search(beta, other, "harbor"))["items"] == [{
+                beta_hit, = (await search(beta, other, "harbor"))["items"]
+                assert datetime.fromisoformat(beta_hit.pop("extraction_finished_at")) == (
+                    await job_row(engine, beta_id)
+                )["finished_at"]
+                assert beta_hit == {
                     "document_id": str(beta_id), "filename": "beta-harbor.pdf", "page_number": 1,
                     "snippet": "Harbor Beacon Schedule",
-                }]
+                }
                 for term in ("beacon", "the and", "!!!", "unloggedfixtureword"):
                     assert await search(acme, owner, term) == EMPTY
                 assert await search(beta, other, "ledger") == EMPTY

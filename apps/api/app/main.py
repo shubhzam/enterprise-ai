@@ -6,6 +6,7 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
+import anyio
 import httpx
 from fastapi import APIRouter, FastAPI, Request, Response
 from pydantic import BaseModel
@@ -53,6 +54,7 @@ async def lifespan(
         application.state.document_storage = (
             S3DocumentStorage.from_environment() if document_storage is None else document_storage
         )
+        application.state.document_source_limit = anyio.CapacityLimiter(8)
         application.state.identity = None
         if identity_settings is not None:
             client = await stack.enter_async_context(httpx.AsyncClient(

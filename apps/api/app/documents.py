@@ -2,22 +2,30 @@ import base64
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Annotated, Literal
 from unicodedata import category
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+import anyio
+from fastapi import APIRouter, Depends, Header, Path as PathParameter, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import DBAPIError
 
 from app.document_search import SearchPage, SearchRequest, search_pages
-from app.document_storage import DocumentStorage, StorageUnavailable, upload_headers
+from app.document_source import resolve_source
+from app.document_storage import (
+    DocumentSourceStorage, DocumentStorage, SourceMismatch, SourceMissing, StorageUnavailable, upload_headers,
+)
 from app.document_store import (
     MAX_UPLOAD_BYTES,
     MIN_UPLOAD_BYTES,
@@ -25,6 +33,7 @@ from app.document_store import (
     Document,
     DocumentStore,
 )
+from app.extraction_limits import MAX_PAGES
 from app.extraction_store import STATUS_PAGE_SIZE, ExtractionStore
 from app.identity import DocumentAccess, IdentityError, document_access
 
@@ -32,6 +41,7 @@ logger = logging.getLogger(__name__)
 UPLOAD_WINDOW = timedelta(minutes=5)
 DOCUMENT_EVENTS = {
     "search_documents": "document_search",
+    "open_document_source": "document_source",
     "list_extractions": "document_extraction",
     "retry_extraction": "document_extraction",
 }
@@ -257,6 +267,83 @@ def document_store(request: Request, admin: Principal) -> DocumentStore:
 async def search_documents(admin: Admin, payload: SearchRequest, request: Request) -> SearchPage:
     return await search_pages(
         request.app.state.database, admin.tenant_id, payload, admin.access.recheck if admin.access else None,
+    )
+
+
+async def source_resources():
+    async with AsyncExitStack() as resources:
+        yield resources
+
+
+def citation_timestamp(request: Request) -> datetime:
+    values = request.headers.getlist("x-extraction-finished-at")
+    if len(values) == 1 and len(values[0]) <= 32:
+        try:
+            timestamp = datetime.fromisoformat(values[0])
+        except ValueError:
+            pass
+        else:
+            if timestamp.utcoffset() is not None:
+                return timestamp
+    raise UploadError(422, "invalid_request")
+
+
+@router.get(
+    "/{document_id}/source/{page_number}", response_class=StreamingResponse,
+    responses={200: {"content": {PDF_CONTENT_TYPE: {}}}, 404: {"model": ErrorResponse}, **error_responses},
+)
+async def open_document_source(
+    admin: Admin, document_id: UUID, page_number: Annotated[str, PathParameter(pattern=r"^[0-9]{1,3}$")],
+    request: Request, resources: Annotated[AsyncExitStack, Depends(source_resources)],
+) -> StreamingResponse:
+    access = admin.access
+    if access is None:
+        raise UploadError(401, "authentication_required")
+    page = int(page_number)
+    if not 1 <= page <= MAX_PAGES:
+        raise UploadError(422, "invalid_request")
+    finished_at = citation_timestamp(request)
+    lookup = partial(resolve_source, request.app.state.database, access, document_id, page, finished_at)
+    source = await lookup()
+    if isinstance(source, str):
+        raise UploadError(409 if source == "search_result_stale" else 404, source)
+
+    storage = request.app.state.document_storage
+    failure = None
+    try:
+        if not isinstance(storage, DocumentSourceStorage):
+            raise StorageUnavailable("source_storage_unconfigured")
+        if source.key != f"tenants/{access.tenant_id}/documents/{document_id}.pdf":
+            raise SourceMismatch
+        await resources.enter_async_context(request.app.state.document_source_limit)
+        directory = resources.enter_context(TemporaryDirectory(prefix="document-source-"))
+        path = Path(directory) / "source.pdf"
+        await anyio.to_thread.run_sync(storage.download_verified, source, path)
+        stream = resources.enter_context(path.open("rb"))
+    except SourceMissing:
+        failure = UploadError(404, "source_not_found")
+    except SourceMismatch:
+        failure = StorageUnavailable("source_mismatch")
+    except StorageUnavailable as error:
+        failure = error
+    except OSError:
+        failure = StorageUnavailable("source_io_failed")
+
+    current = await lookup()
+    if isinstance(current, str):
+        raise UploadError(409 if current == "search_result_stale" else 404, current)
+    if current != source:
+        raise UploadError(409, "search_result_stale")
+    if failure is not None:
+        raise failure
+    return StreamingResponse(
+        iter(partial(stream.read, 64 * 1024), b""), media_type=PDF_CONTENT_TYPE,
+        headers={
+            "Content-Length": str(source.size_bytes),
+            "Content-Disposition": "inline",
+            "Accept-Ranges": "none",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

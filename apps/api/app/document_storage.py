@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from math import floor
 from pathlib import Path
 from threading import Lock
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import parse_qs, urlsplit
 
 import anyio
@@ -70,6 +70,11 @@ class DocumentStorage(Protocol):
     async def sign(self, document: Document) -> SignedUpload | None: ...
 
     async def verify(self, document: Document) -> Verification: ...
+
+
+@runtime_checkable
+class DocumentSourceStorage(Protocol):
+    def download_verified(self, source: VerifiedSource, destination: Path) -> None: ...
 
 
 @dataclass(frozen=True)

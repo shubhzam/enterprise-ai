@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ SEARCH = text("""
         SELECT plainto_tsquery('pg_catalog.english'::regconfig, :query) AS terms
     ), ranked AS (
         SELECT p.document_id, d.filename, p.page_number, p.text, d.verified_at, q.terms,
+               e.finished_at AS extraction_finished_at,
                ts_rank_cd(to_tsvector('pg_catalog.english'::regconfig, p.text), q.terms, 2) AS score
         FROM document_pages AS p
         JOIN document_extractions AS e
@@ -41,7 +43,7 @@ SEARCH = text("""
         END AS compact
         FROM ranked
     )
-    SELECT document_id, filename, page_number,
+    SELECT document_id, filename, page_number, extraction_finished_at,
            CASE WHEN compact IS NULL OR strpos(compact, :start_marker) > 0 THEN compact
                 ELSE ts_headline('pg_catalog.english'::regconfig, text, terms, :full_options)
            END AS snippet
@@ -68,6 +70,7 @@ class SearchHit(BaseModel):
     document_id: UUID
     filename: str
     page_number: int
+    extraction_finished_at: datetime
     snippet: str
 
 
@@ -113,6 +116,7 @@ async def search_pages(
     return SearchPage(
         items=[SearchHit(
             document_id=row.document_id, filename=row.filename, page_number=row.page_number,
+            extraction_finished_at=row.extraction_finished_at,
             snippet=plain_snippet(row.snippet, start_marker, stop_marker),
         ) for row in rows[:PAGE_SIZE]],
         next_page=payload.page + 1 if more and payload.page < MAX_PAGE else None,
