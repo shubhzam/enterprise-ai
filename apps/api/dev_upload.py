@@ -1,5 +1,6 @@
-"""Run the upload workflow with a synthetic admin and loopback-only storage."""
+"""Run sign-in and document upload with loopback-only simulators."""
 
+import asyncio
 import base64
 import hashlib
 from datetime import UTC, datetime
@@ -9,22 +10,15 @@ from threading import Lock, Thread
 from uuid import UUID
 
 import uvicorn
-from fastapi import Request
 
 from app.document_storage import SignedUpload, Verification, upload_headers
 from app.document_store import Document
-from app.documents import Principal, get_principal
 from app.main import create_app
+from dev_identity import IDP_PORT, SETTINGS, WEB_ORIGIN, mock_identity_handler, seed
 
 HOST = "127.0.0.1"
 API_PORT = 8000
 STORAGE_PORT = 8001
-WEB_ORIGIN = "http://127.0.0.1:5173"
-ADMIN = Principal(
-    actor_id=UUID("d716829f-6681-4b69-b847-a59848db913d"),
-    tenant_id=UUID("b6a22500-fbb3-4263-9101-47f1187c616d"),
-    is_workspace_admin=True,
-)
 
 
 class LocalStorage:
@@ -72,17 +66,9 @@ class LocalStorage:
 
 
 def run() -> None:
+    asyncio.run(seed())
     storage = LocalStorage()
-    application = create_app(document_storage=storage)
-
-    async def local_principal(request: Request) -> Principal | None:
-        if request.client and request.client.host == HOST and request.headers.get("origin") in (
-            None, WEB_ORIGIN, f"http://{HOST}:{API_PORT}"
-        ):
-            return ADMIN
-        return None
-
-    application.dependency_overrides[get_principal] = local_principal
+    application = create_app(document_storage=storage, identity_settings=SETTINGS)
 
     class StorageHandler(BaseHTTPRequestHandler):
         timeout = 10
@@ -107,14 +93,21 @@ def run() -> None:
         def log_message(self, *_args):
             pass
 
-    with ThreadingHTTPServer((HOST, STORAGE_PORT), StorageHandler) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    with (
+        ThreadingHTTPServer((HOST, STORAGE_PORT), StorageHandler) as storage_server,
+        ThreadingHTTPServer((HOST, IDP_PORT), mock_identity_handler()) as identity_server,
+    ):
+        servers = (storage_server, identity_server)
+        threads = [Thread(target=server.serve_forever, daemon=True) for server in servers]
+        for thread in threads:
+            thread.start()
         try:
             uvicorn.run(application, host=HOST, port=API_PORT, proxy_headers=False)
         finally:
-            server.shutdown()
-            thread.join()
+            for server in servers:
+                server.shutdown()
+            for thread in threads:
+                thread.join()
 
 
 if __name__ == "__main__":

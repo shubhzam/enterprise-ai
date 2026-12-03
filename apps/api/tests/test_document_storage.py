@@ -79,6 +79,40 @@ def test_offline_signer_binds_upload_contract(adapter, document, monkeypatch):
     assert datetime.now(UTC) < signed.expires_at <= document.upload_deadline
 
 
+def test_local_storage_signs_for_explicit_loopback_with_local_credentials(document, monkeypatch):
+    for name, value in {
+        "DOCUMENT_UPLOAD_BUCKET": BUCKET,
+        "DOCUMENT_UPLOAD_REGION": "us-east-1",
+        "DOCUMENT_UPLOAD_LOCAL_ENDPOINT": "https://127.0.0.1:18444",
+        "DOCUMENT_UPLOAD_LOCAL_ACCESS_KEY": "synthetic-local-key",
+        "DOCUMENT_UPLOAD_LOCAL_SECRET_KEY": "synthetic-local-secret",
+        "AWS_ENDPOINT_URL_S3": "https://unused.example.test",
+        "AWS_ACCESS_KEY_ID": "unused-ambient-key",
+    }.items():
+        monkeypatch.setenv(name, value)
+    storage = S3DocumentStorage.from_environment()
+    signed = asyncio.run(storage.sign(document))
+    parts = urlsplit(signed.url)
+    assert parts.netloc == "127.0.0.1:18444"
+    assert parts.path == f"/{BUCKET}/{document.object_key}"
+    assert parse_qs(parts.query)["X-Amz-Credential"][0].split("/")[0] == "synthetic-local-key"
+
+
+@pytest.mark.parametrize(("endpoint", "message"), [
+    ("https://remote.example.test:9000", "HTTPS loopback"),
+    ("http://127.0.0.1:9000", "HTTPS loopback"),
+    ("https://127.0.0.1:9000", "local storage credentials"),
+])
+def test_invalid_local_storage_config_fails_closed(endpoint, message, monkeypatch):
+    monkeypatch.setenv("DOCUMENT_UPLOAD_BUCKET", BUCKET)
+    monkeypatch.setenv("DOCUMENT_UPLOAD_REGION", "us-east-1")
+    monkeypatch.setenv("DOCUMENT_UPLOAD_LOCAL_ENDPOINT", endpoint)
+    monkeypatch.delenv("DOCUMENT_UPLOAD_LOCAL_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("DOCUMENT_UPLOAD_LOCAL_SECRET_KEY", raising=False)
+    with pytest.raises(ValueError, match=message):
+        S3DocumentStorage.from_environment()
+
+
 @pytest.mark.parametrize(
     ("code", "http_status", "expected"),
     [("404", 404, "missing"), ("NoSuchBucket", 404, None), ("403", 403, None), ("503", 503, None)],

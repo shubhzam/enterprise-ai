@@ -1,20 +1,25 @@
 import json
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, FastAPI, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.access_log import configure_access_log
 from app.database import check_database
 from app.document_storage import DocumentStorage, S3DocumentStorage
 from app.documents import router as document_router
+from app.identity import Identity, router as identity_router
+from app.identity_store import IdentityStore
+from app.oidc import IdentitySettings, OidcClient
 from app.settings import DatabaseSettings
 
 logger = logging.getLogger(__name__)
@@ -34,17 +39,27 @@ class ReadinessResponse(BaseModel):
 
 
 @asynccontextmanager
-async def lifespan(application: FastAPI, *, document_storage: DocumentStorage | None = None):
+async def lifespan(
+    application: FastAPI, *, document_storage: DocumentStorage | None = None,
+    identity_settings: IdentitySettings | None = None,
+    oidc_transport: httpx.AsyncBaseTransport | None = None,
+):
     settings = DatabaseSettings.from_environment()
-    engine = create_async_engine(settings.url(), poolclass=NullPool)
-    application.state.database = engine
-    application.state.document_storage = (
-        S3DocumentStorage.from_environment() if document_storage is None else document_storage
-    )
-    try:
+    identity_settings = identity_settings or IdentitySettings.from_environment()
+    async with AsyncExitStack() as stack:
+        engine = create_async_engine(settings.url(), poolclass=NullPool, hide_parameters=True)
+        stack.push_async_callback(engine.dispose)
+        application.state.database = engine
+        application.state.document_storage = (
+            S3DocumentStorage.from_environment() if document_storage is None else document_storage
+        )
+        application.state.identity = None
+        if identity_settings is not None:
+            client = await stack.enter_async_context(httpx.AsyncClient(
+                transport=oidc_transport, trust_env=False, follow_redirects=False, timeout=5,
+            ))
+            application.state.identity = Identity(IdentityStore(engine), OidcClient(identity_settings, client))
         yield
-    finally:
-        await engine.dispose()
 
 
 probes = APIRouter()
@@ -92,11 +107,21 @@ async def ready(request: Request, response: Response) -> ReadinessResponse:
     return ReadinessResponse(status="not_ready", checks=DatabaseChecks(postgresql="unavailable"))
 
 
-def create_app(*, document_storage: DocumentStorage | None = None) -> FastAPI:
+def create_app(
+    *, document_storage: DocumentStorage | None = None,
+    identity_settings: IdentitySettings | None = None,
+    oidc_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    configure_access_log()
     application = FastAPI(
-        title="Enterprise AI API", lifespan=partial(lifespan, document_storage=document_storage)
+        title="Enterprise AI API",
+        lifespan=partial(
+            lifespan, document_storage=document_storage, identity_settings=identity_settings,
+            oidc_transport=oidc_transport,
+        ),
     )
     application.include_router(probes)
+    application.include_router(identity_router)
     application.include_router(document_router)
     return application
 

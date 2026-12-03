@@ -24,6 +24,7 @@ from app.document_store import (
     Document,
     DocumentStore,
 )
+from app.identity import DocumentAccess, IdentityError, document_access
 
 logger = logging.getLogger(__name__)
 UPLOAD_WINDOW = timedelta(minutes=5)
@@ -34,10 +35,14 @@ class Principal:
     actor_id: UUID
     tenant_id: UUID
     is_workspace_admin: bool
+    access: DocumentAccess | None = None
 
 
-async def get_principal() -> Principal | None:
-    return None
+async def get_principal(request: Request) -> Principal | None:
+    access = await document_access(request)
+    if access is None:
+        return None
+    return Principal(access.session.actor_id, access.tenant_id, access.is_admin, access)
 
 
 class UploadError(Exception):
@@ -70,6 +75,8 @@ class UploadRoute(APIRoute):
                 outcome = "ok"
             except UploadError as exc:
                 error = exc
+            except IdentityError as exc:
+                error = UploadError(exc.status, exc.code)
             except RequestValidationError:
                 error = UploadError(422, "invalid_request")
             except (DBAPIError, TimeoutError) as exc:
@@ -196,6 +203,10 @@ error_responses = {
 Admin = Annotated[Principal, Depends(require_admin)]
 
 
+def document_store(request: Request, admin: Principal) -> DocumentStore:
+    return DocumentStore(request.app.state.database, admin.access.recheck if admin.access else None)
+
+
 @router.post("/uploads", responses={201: {"model": PendingUpload}, **error_responses})
 async def initiate_upload(
     admin: Admin,
@@ -220,7 +231,7 @@ async def initiate_upload(
         created_at=now,
         upload_deadline=now + UPLOAD_WINDOW,
     )
-    store = DocumentStore(request.app.state.database)
+    store = document_store(request, admin)
     document, created = await store.create_or_read(candidate)
     request.state.document_id = document.id
     if (
@@ -236,6 +247,8 @@ async def initiate_upload(
     if datetime.now(UTC) >= document.upload_deadline:
         raise UploadError(410, "upload_window_expired", document.id)
     signed = await upload_storage(request).sign(document)
+    if admin.access is not None:
+        await admin.access.before_response()
     if signed is None:
         raise UploadError(410, "upload_window_expired", document.id)
     response.status_code = 201 if created else 200
@@ -254,7 +267,7 @@ async def complete_upload(admin: Admin, document_id: UUID, request: Request) -> 
         if chunk:
             raise UploadError(422, "invalid_request")
 
-    store = DocumentStore(request.app.state.database)
+    store = document_store(request, admin)
     document = await store.find(admin.tenant_id, document_id)
     if document is None:
         raise UploadError(404, "document_not_found")
@@ -264,6 +277,8 @@ async def complete_upload(admin: Admin, document_id: UUID, request: Request) -> 
         return result
     verification = await upload_storage(request).verify(document)
     if verification == "missing":
+        if admin.access is not None:
+            await admin.access.before_response()
         if datetime.now(UTC) >= document.upload_deadline:
             raise UploadError(410, "upload_window_expired", document.id)
         raise UploadError(409, "upload_not_found", document.id)

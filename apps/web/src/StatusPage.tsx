@@ -1,4 +1,4 @@
-import { DocumentUpload } from './DocumentUpload'
+import { WorkspacePanel } from './WorkspacePanel'
 import { healthStatus, readinessStatus, type ProbeStatus } from './probeStatus'
 import { useHealthQuery, useReadinessQuery } from './statusApi'
 
@@ -51,7 +51,7 @@ export function StatusPage() {
         <StatusCard label="API" status={apiStatus} success="Healthy" />
         <StatusCard label="Database" status={databaseStatus} success="Ready" />
       </div>
-      <DocumentUpload />
+      <WorkspacePanel />
     </main>
   )
 }

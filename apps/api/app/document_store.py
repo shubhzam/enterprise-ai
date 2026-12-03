@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -17,7 +18,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 PDF_CONTENT_TYPE = "application/pdf"
 MIN_UPLOAD_BYTES = 5
@@ -63,8 +64,11 @@ class Document:
 
 
 class DocumentStore:
-    def __init__(self, engine: AsyncEngine):
+    def __init__(
+        self, engine: AsyncEngine, authorize: Callable[[AsyncConnection], Awaitable[None]] | None = None,
+    ):
         self.engine = engine
+        self.authorize = authorize
 
     async def create_or_read(self, document: Document) -> tuple[Document, bool]:
         statement = (
@@ -74,6 +78,8 @@ class DocumentStore:
             .returning(documents)
         )
         async with asyncio.timeout(DATABASE_TIMEOUT_SECONDS), self.engine.begin() as connection:
+            if self.authorize is not None:
+                await self.authorize(connection)
             row = (await connection.execute(statement)).mappings().one_or_none()
             if row is not None:
                 return Document(**row), True
@@ -91,6 +97,8 @@ class DocumentStore:
             documents.c.tenant_id == tenant_id, documents.c.id == document_id
         )
         async with asyncio.timeout(DATABASE_TIMEOUT_SECONDS), self.engine.connect() as connection:
+            if self.authorize is not None:
+                await self.authorize(connection)
             row = (await connection.execute(statement)).mappings().one_or_none()
             return Document(**row) if row is not None else None
 
@@ -108,6 +116,8 @@ class DocumentStore:
             .returning(documents)
         )
         async with asyncio.timeout(DATABASE_TIMEOUT_SECONDS), self.engine.begin() as connection:
+            if self.authorize is not None:
+                await self.authorize(connection)
             row = (await connection.execute(statement)).mappings().one_or_none()
             if row is None:
                 row = (await connection.execute(select(documents).where(*scoped))).mappings().one()

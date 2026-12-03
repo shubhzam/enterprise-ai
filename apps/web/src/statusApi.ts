@@ -1,7 +1,7 @@
 import { configureStore } from '@reduxjs/toolkit'
 import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react'
 
-import type { VerifiedUpload } from './uploadClient'
+import { workspaceHeaders, type VerifiedUpload } from './uploadClient'
 
 const statusApi = createApi({
   reducerPath: 'statusApi',
@@ -17,10 +17,13 @@ const statusApi = createApi({
     readiness: build.query<unknown, void>({
       query: () => ({ url: 'ready', validateStatus: (response) => response.status === 200 }),
     }),
-    completeDocumentUpload: build.mutation<VerifiedUpload, string>({
-      query: (documentId) => ({
+    completeDocumentUpload: build.mutation<VerifiedUpload, { documentId: string; headers: ReturnType<typeof workspaceHeaders> }>({
+      query: ({ documentId, headers }) => ({
         url: `api/documents/${documentId}/complete`,
         method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        cache: 'no-store',
         timeout: 12_000,
       }),
     }),

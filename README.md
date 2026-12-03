@@ -99,20 +99,59 @@ docker compose start db
 
 While the database is stopped, expect `/health` to return `200` and `/ready` to return `503`. Clicking **Refresh** shows **Healthy** for API and **Unavailable** for Database. Refresh after PostgreSQL starts to confirm both checks recover. If FastAPI itself stops, both indicators show **Unknown** after a refresh. Use the `X-Request-ID` from a failed readiness response to locate its warning in `docker compose logs api`.
 
-## Try document upload locally
+## Try workspace sign-in and document upload locally
 
-Use a synthetic PDF up to 10 MiB. Start PostgreSQL with `docker compose up -d db` and set `POSTGRES_PORT=55432` in `.env` if host port `5432` is occupied. The upload launcher uses host ports `8000` and `8001`. Stop the Compose API and web services first if they are running.
+Use a synthetic PDF up to 10 MiB. Start PostgreSQL with `docker compose up -d db` and set `POSTGRES_PORT=55432` in `.env` if host port `5432` is occupied. The local launcher uses loopback ports `8000` for FastAPI, `8001` for simulated storage, and `8002` for mock OpenID Connect. Stop the Compose API and web services first if they are running.
 
-From `apps/api`, apply the migration and start the loopback-only API with its synthetic workspace admin and in-memory storage simulator.
+From `apps/api`, apply the migration and start the loopback-only launcher. It seeds synthetic accounts and memberships in PostgreSQL and starts both simulators.
 
 ```sh
 uv sync --locked
 uv run --locked --env-file ../../.env alembic upgrade head
+uv run --locked --env-file ../../.env alembic current
 uv run --locked --env-file ../../.env python -m dev_upload
 ```
 
-From `apps/web`, run `npm ci` and `npm run dev` with Node.js 24. Open [Service status](http://127.0.0.1:5173/), choose a synthetic PDF under **Document upload**, and select **Upload PDF**. A successful upload shows **Verified** once FastAPI commits the result. If confirmation is interrupted, use **Check verification** to recover the saved intent.
+From `apps/web`, run `npm ci` and `npm run dev` with Node.js 24. Open [Service status](http://127.0.0.1:5173/), select **Sign in**, and choose **Alex** on the mock login page. Select **Acme** as the active workspace. Under **Document upload**, choose a synthetic PDF and select **Upload PDF**. The page shows **Verified** after FastAPI commits the result.
 
-The launcher simulates the direct storage PUT on a separate localhost port. Restarting the launcher clears simulated storage. PostgreSQL retains intent and verification rows. Use the standard `app.main:app` entry point for the ordinary scaffold. Upload routes there require a trusted workspace identity provider.
+- If confirmation is interrupted, use **Check verification** to recover the saved intent. After session expiry, sign in as the same account and select the same workspace to resume it.
+- Select **Beta** to see Alex's member access. Switch back to **Acme** for the upload controls. An app session lasts eight hours. **Sign out** ends the current app session and clears that account's saved intents in the current tab.
+- Restarting the launcher clears simulated storage. PostgreSQL retains its sessions, memberships, and document records. Previously verified results remain available to an authorized admin.
 
-The integration suite inserts synthetic document rows and mocks AWS operations. The S3 adapter uses `DOCUMENT_UPLOAD_BUCKET` and `DOCUMENT_UPLOAD_REGION` with the AWS SDK credential chain. A trusted workspace identity provider, a private bucket with conditional-write policy and CORS, and a separately approved live smoke test are required before exercising the real S3 flow.
+### Verify workspace authorization
+
+From `apps/api`, opt in to the integration suite after migrating a local test database to `0002_workspace_identity`:
+
+```sh
+RUN_POSTGRES_INTEGRATION=1 uv run --locked --env-file ../../.env pytest -q
+```
+
+The suite uses synthetic identities and mocks provider and AWS calls. PostgreSQL runs the actual session, membership, migration, and document queries.
+
+### Standard API configuration
+
+The `app.main:app` entry point enables sign-in when all four settings are present. It requires an HTTPS web origin and HTTPS issuer. The loopback mock configuration is supplied only by the local launcher.
+
+| Setting | Purpose |
+| --- | --- |
+| `IDENTITY_WEB_ORIGIN` | Exact browser-facing origin, without a trailing slash. Serve the frontend and `/api/` under this origin. |
+| `OIDC_ISSUER` | Trusted Keycloak realm issuer, without a trailing slash. |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Confidential web client using authorization code and S256 PKCE. |
+
+Register `<IDENTITY_WEB_ORIGIN>/api/auth/callback` as the client's exact redirect URI and use RS256 ID tokens. Provision the actor by verified issuer and subject and grant workspace membership in PostgreSQL. Global provider logout and production provisioning are outside the local milestone.
+
+### Use local MinIO for the upload
+
+Run MinIO with TLS and publish its API port on loopback. Create a private bucket and allow the exact web origin for browser `PUT` requests. The browser must trust MinIO's certificate. Run the standard API entry point with these settings to use MinIO's real S3-compatible endpoint.
+
+| Setting | Local value |
+| --- | --- |
+| `DOCUMENT_UPLOAD_BUCKET` | The private MinIO bucket name. |
+| `DOCUMENT_UPLOAD_REGION` | The MinIO region, typically `us-east-1`. |
+| `DOCUMENT_UPLOAD_LOCAL_ENDPOINT` | The HTTPS loopback origin and port, for example `https://127.0.0.1:9000`. |
+| `DOCUMENT_UPLOAD_LOCAL_ACCESS_KEY`, `DOCUMENT_UPLOAD_LOCAL_SECRET_KEY` | Explicit MinIO credentials. |
+| `DOCUMENT_UPLOAD_LOCAL_CA_FILE` | Optional local CA bundle path for FastAPI's storage requests. |
+
+The standard API uses path-style URLs for MinIO. The browser uploads directly to the configured endpoint and FastAPI confirms by checking metadata, checksum, and the PDF header. `python -m dev_upload` provides the in-memory quick-start simulator.
+
+The S3 adapter uses `DOCUMENT_UPLOAD_BUCKET` and `DOCUMENT_UPLOAD_REGION` with the AWS SDK credential chain. Real S3 requires a private bucket with conditional-write policy and CORS. Live identity-provider and AWS smoke tests require separate approval.

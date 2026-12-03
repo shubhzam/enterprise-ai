@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
   initiateUpload,
@@ -8,7 +8,10 @@ import {
   UploadApiError,
   uploadErrorCode,
   uploadMetadata,
+  workspaceHeaders,
+  type UploadAuthorization,
   type UploadIntent,
+  type UploadScope,
 } from './uploadClient'
 import { useCompleteDocumentUploadMutation } from './statusApi'
 
@@ -39,27 +42,39 @@ const errors: Record<string, { stage: Stage; message: string }> = {
     message: 'The stored file failed verification. Start a new upload with a valid PDF.',
   },
   document_not_found: { stage: 'restart', message: 'This upload could not be found. Start a new upload.' },
-  authentication_required: { stage: 'retry', message: 'Workspace admin access is required.' },
+  authentication_required: { stage: 'retry', message: 'Sign in again to continue this upload.' },
   workspace_admin_required: { stage: 'retry', message: 'Workspace admin access is required.' },
+  workspace_context_changed: { stage: 'retry', message: 'Your active workspace has changed.' },
+  csrf_invalid: { stage: 'retry', message: 'Refresh your workspace and try again.' },
 }
+
+const accessFailures = new Set([
+  'authentication_required', 'workspace_admin_required', 'workspace_context_changed', 'csrf_invalid',
+])
 
 const retryLater = { stage: 'retry' as const, message: 'Upload could not be confirmed. Try again.' }
 const secondaryButton =
   'rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
 
-export function DocumentUpload() {
-  const [intent, setIntent] = useState(() => readIntent())
+export function DocumentUpload({ auth, scope, onAccessFailure }: {
+  auth: UploadAuthorization
+  scope: UploadScope
+  onAccessFailure: () => void
+}) {
+  const [intent, setIntent] = useState(() => readIntent(scope))
   const [file, setFile] = useState<File | null>(null)
   const [stage, setStage] = useState<Stage>('idle')
   const [message, setMessage] = useState('')
   const [complete] = useCompleteDocumentUploadMutation()
-  const active = useRef(false)
+  const active = useRef<AbortController | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const busy = stage === 'preparing' || stage === 'uploading' || stage === 'verifying'
 
+  useEffect(() => () => active.current?.abort(), [])
+
   function retain(next: UploadIntent | null) {
     setIntent(next)
-    saveIntent(next)
+    saveIntent(scope, next)
   }
 
   function showVerified() {
@@ -67,25 +82,37 @@ export function DocumentUpload() {
     setStage('verified')
   }
 
-  async function verify(documentId: string) {
+  async function verify(documentId: string, signal: AbortSignal) {
+    signal.throwIfAborted()
     setStage('verifying')
-    const result = await complete(documentId).unwrap()
-    if (result.status !== 'verified') throw new UploadApiError('request_failed')
-    showVerified()
+    const pending = complete({ documentId, headers: workspaceHeaders(auth) })
+    signal.addEventListener('abort', pending.abort, { once: true })
+    try {
+      const result = await pending.unwrap()
+      signal.throwIfAborted()
+      if (result.status !== 'verified') throw new UploadApiError('request_failed')
+      showVerified()
+    } finally {
+      signal.removeEventListener('abort', pending.abort)
+    }
   }
 
-  async function run(operation: () => Promise<void>) {
+  async function run(operation: (signal: AbortSignal) => Promise<void>) {
     if (active.current) return
-    active.current = true
+    const controller = new AbortController()
+    active.current = controller
     setMessage('')
     try {
-      await operation()
+      await operation(controller.signal)
     } catch (error) {
-      const feedback = errors[uploadErrorCode(error)] ?? retryLater
+      if (controller.signal.aborted) return
+      const code = uploadErrorCode(error)
+      const feedback = errors[code] ?? retryLater
       setStage(feedback.stage)
       setMessage(feedback.message)
+      if (accessFailures.has(code)) onAccessFailure()
     } finally {
-      active.current = false
+      active.current = null
     }
   }
 
@@ -93,23 +120,26 @@ export function DocumentUpload() {
     event.preventDefault()
     if (!file) return
     const selected = file
-    void run(async () => {
+    void run(async (signal) => {
       setStage('preparing')
       const metadata = await uploadMetadata(selected)
+      signal.throwIfAborted()
       const current = intent ?? { idempotencyKey: crypto.randomUUID() }
       retain(current)
-      const upload = await initiateUpload(metadata, current.idempotencyKey).catch(async (error: unknown) => {
+      const upload = await initiateUpload(metadata, current.idempotencyKey, auth, signal).catch(async (error: unknown) => {
+        signal.throwIfAborted()
         if (
           error instanceof UploadApiError &&
           error.message === 'upload_window_expired' &&
           error.documentId
         ) {
           retain({ ...current, documentId: error.documentId })
-          await verify(error.documentId)
+          await verify(error.documentId, signal)
           return null
         }
         throw error
       })
+      signal.throwIfAborted()
       if (!upload) return
       if (upload.status === 'verified') {
         showVerified()
@@ -117,8 +147,8 @@ export function DocumentUpload() {
       }
       retain({ ...current, documentId: upload.document_id })
       setStage('uploading')
-      await sendFile(selected, upload.upload)
-      await verify(upload.document_id)
+      await sendFile(selected, upload.upload, signal)
+      await verify(upload.document_id, signal)
     })
   }
 
@@ -167,7 +197,7 @@ export function DocumentUpload() {
               type="button"
               className={secondaryButton}
               disabled={busy}
-              onClick={() => void run(() => verify(documentId))}
+              onClick={() => void run((signal) => verify(documentId, signal))}
             >
               Check verification
             </button>

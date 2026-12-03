@@ -9,6 +9,13 @@ export type UploadIntent = {
   documentId?: string
 }
 
+export type UploadScope = { actorId: string; workspaceId: string }
+export type UploadAuthorization = { csrf_token: string; context_version: string }
+
+export function workspaceHeaders(auth: UploadAuthorization) {
+  return { 'X-CSRF-Token': auth.csrf_token, 'X-Workspace-Context': auth.context_version }
+}
+
 export type VerifiedUpload = {
   document_id: string
   status: 'verified'
@@ -33,9 +40,13 @@ export class UploadApiError extends Error {
   }
 }
 
-export function readIntent(storage?: Storage): UploadIntent | null {
+function intentKey({ actorId, workspaceId }: UploadScope) {
+  return [INTENT_KEY, actorId, workspaceId].join('.')
+}
+
+export function readIntent(scope: UploadScope, storage?: Storage): UploadIntent | null {
   try {
-    const raw = (storage ?? window.sessionStorage).getItem(INTENT_KEY)
+    const raw = (storage ?? window.sessionStorage).getItem(intentKey(scope))
     const intent = raw === null ? null : JSON.parse(raw)
     if (intent && isUuid(intent.idempotencyKey)) {
       return {
@@ -49,19 +60,33 @@ export function readIntent(storage?: Storage): UploadIntent | null {
   return null
 }
 
-export function saveIntent(intent: UploadIntent | null, storage?: Storage) {
+export function saveIntent(scope: UploadScope, intent: UploadIntent | null, storage?: Storage) {
   try {
     const session = storage ?? window.sessionStorage
     if (intent) {
-      session.setItem(INTENT_KEY, JSON.stringify({
+      session.setItem(intentKey(scope), JSON.stringify({
         idempotencyKey: intent.idempotencyKey,
         documentId: intent.documentId,
       }))
     } else {
-      session.removeItem(INTENT_KEY)
+      session.removeItem(intentKey(scope))
     }
   } catch {
     // The UI can still retry using the active intent in memory.
+  }
+}
+
+export function clearActorIntents(actorId: string, storage?: Storage) {
+  try {
+    const session = storage ?? window.sessionStorage
+    const prefix = `${INTENT_KEY}.${actorId}.`
+    for (let index = session.length - 1; index >= 0; index -= 1) {
+      const key = session.key(index)
+      if (key?.startsWith(prefix)) session.removeItem(key)
+    }
+    session.removeItem(INTENT_KEY)
+  } catch {
+    // Browser storage can be unavailable.
   }
 }
 
@@ -93,17 +118,22 @@ export async function uploadMetadata(file: File): Promise<UploadMetadata> {
   return { filename: file.name, size_bytes: file.size, sha256 }
 }
 
-export async function initiateUpload(metadata: UploadMetadata, idempotencyKey: string) {
+export async function initiateUpload(
+  metadata: UploadMetadata, idempotencyKey: string, auth: UploadAuthorization, signal?: AbortSignal,
+) {
+  const timeout = AbortSignal.timeout(METADATA_TIMEOUT_MS)
   const response = await fetch('/api/documents/uploads', {
     method: 'POST',
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
       'Idempotency-Key': idempotencyKey,
+      ...workspaceHeaders(auth),
     },
     body: JSON.stringify(metadata),
     cache: 'no-store',
-    signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
+    credentials: 'same-origin',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   const data: unknown = await response.json().catch(() => undefined)
   const documentId = field(data, 'document_id')
@@ -121,7 +151,8 @@ export async function initiateUpload(metadata: UploadMetadata, idempotencyKey: s
   return data as PendingUpload | VerifiedUpload
 }
 
-export async function sendFile(file: File, upload: PendingUpload['upload']) {
+export async function sendFile(file: File, upload: PendingUpload['upload'], signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS)
   try {
     await fetch(upload.url, {
       method: upload.method,
@@ -130,7 +161,7 @@ export async function sendFile(file: File, upload: PendingUpload['upload']) {
       credentials: 'omit',
       redirect: 'error',
       referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch {
     // A transport failure can hide a successful write. Confirmation resolves the outcome.

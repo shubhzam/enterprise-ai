@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 
 import {
+  clearActorIntents,
   initiateUpload,
   readIntent,
   saveIntent,
@@ -13,6 +14,7 @@ import {
 } from '../src/uploadClient.ts'
 
 const pdf = new File(['%PDF-1.7\nsynthetic'], 'employee_handbook.pdf', { type: 'application/pdf' })
+const auth = { csrf_token: 'test-csrf-token', context_version: randomUUID() }
 
 test('hashes the original bytes and enforces the PDF selection and size limits', async () => {
   const sha256 = createHash('sha256').update(new Uint8Array(await pdf.arrayBuffer())).digest('base64')
@@ -32,7 +34,7 @@ test('initiation sends the retry key and exposes an expired intent for confirmat
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
     return Response.json({ code: 'upload_window_expired', document_id: documentId }, { status: 410 })
   })
-  await assert.rejects(initiateUpload(metadata, idempotencyKey), (error: unknown) => {
+  await assert.rejects(initiateUpload(metadata, idempotencyKey, auth), (error: unknown) => {
     assert.ok(error instanceof UploadApiError)
     assert.equal(uploadErrorCode(error), 'upload_window_expired')
     assert.equal(error.documentId, documentId)
@@ -42,6 +44,9 @@ test('initiation sends the retry key and exposes an expired intent for confirmat
   assert.equal(url, '/api/documents/uploads')
   assert.equal(options.method, 'POST')
   assert.equal(new Headers(options.headers).get('Idempotency-Key'), idempotencyKey)
+  assert.equal(new Headers(options.headers).get('X-CSRF-Token'), auth.csrf_token)
+  assert.equal(new Headers(options.headers).get('X-Workspace-Context'), auth.context_version)
+  assert.equal(options.credentials, 'same-origin')
   assert.deepEqual(JSON.parse(options.body as string), metadata)
 })
 
@@ -68,19 +73,32 @@ test('sends the File with the signed browser headers and tolerates a lost PUT re
   assert.equal(new Headers(options.headers).has('Content-Length'), false)
 })
 
-test('tab recovery stores only the active document and retry key', () => {
-  let value: string | null = null
+test('tab recovery keeps only the document and retry key for each actor and workspace', () => {
+  const values = new Map<string, string>([['enterprise-ai.active-upload', '{}']])
   const storage = {
-    getItem: () => value,
-    setItem: (_key: string, next: string) => { value = next },
-    removeItem: () => { value = null },
+    get length() { return values.size },
+    key: (index: number) => [...values.keys()][index] ?? null,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, next: string) => { values.set(key, next) },
+    removeItem: (key: string) => { values.delete(key) },
   } as Storage
-  assert.equal(readIntent(storage), null)
+  const scope = { actorId: randomUUID(), workspaceId: randomUUID() }
+  const otherWorkspace = { ...scope, workspaceId: randomUUID() }
+  const otherActor = { ...scope, actorId: randomUUID() }
+  assert.equal(readIntent(scope, storage), null)
   const intent = { idempotencyKey: randomUUID(), documentId: randomUUID() }
   const extra = { ...intent, url: 'https://storage.invalid/signed' }
-  saveIntent(extra, storage)
-  assert.deepEqual(JSON.parse(value!), intent)
-  assert.deepEqual(readIntent(storage), intent)
-  saveIntent(null, storage)
-  assert.equal(readIntent(storage), null)
+  saveIntent(scope, extra, storage)
+  assert.deepEqual(readIntent(scope, storage), intent)
+  assert.equal(readIntent(otherWorkspace, storage), null)
+  assert.equal(readIntent(otherActor, storage), null)
+  assert.equal([...values.values()].some((value) => value.includes(extra.url)), false)
+  saveIntent(otherWorkspace, intent, storage)
+  saveIntent(otherActor, intent, storage)
+  clearActorIntents(scope.actorId, storage)
+  assert.equal(readIntent(scope, storage), null)
+  assert.equal(readIntent(otherWorkspace, storage), null)
+  assert.deepEqual(readIntent(otherActor, storage), intent)
+  saveIntent(otherActor, null, storage)
+  assert.equal(values.size, 0)
 })

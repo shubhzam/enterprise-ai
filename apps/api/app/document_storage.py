@@ -1,7 +1,7 @@
 import base64
 import os
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from math import floor
 from threading import Lock
@@ -48,10 +48,31 @@ class DocumentStorage(Protocol):
     async def verify(self, document: Document) -> Verification: ...
 
 
+@dataclass(frozen=True)
+class LocalS3Settings:
+    endpoint: str
+    access_key: str = field(repr=False)
+    secret_key: str = field(repr=False)
+    ca_file: str | None = None
+
+    def __post_init__(self) -> None:
+        url = urlsplit(self.endpoint)
+        if (
+            url.scheme != "https" or url.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or url.username is not None or url.path not in ("", "/")
+            or "?" in self.endpoint or "#" in self.endpoint or not url.port
+            or any(char.isspace() or char == "\\" for char in self.endpoint)
+        ):
+            raise ValueError("DOCUMENT_UPLOAD_LOCAL_ENDPOINT must be an HTTPS loopback origin with a port")
+        if not self.access_key or not self.secret_key:
+            raise ValueError("Local S3 requires explicit local storage credentials")
+
+
 class S3DocumentStorage:
-    def __init__(self, bucket: str, region: str):
+    def __init__(self, bucket: str, region: str, *, local: LocalS3Settings | None = None):
         self._bucket = bucket
         self._region = region
+        self._local = local
         self._client = None
         self._client_lock = Lock()
         self._worker_limit = anyio.CapacityLimiter(8)
@@ -60,11 +81,28 @@ class S3DocumentStorage:
     def from_environment(cls) -> "S3DocumentStorage | None":
         bucket = os.environ.get("DOCUMENT_UPLOAD_BUCKET")
         region = os.environ.get("DOCUMENT_UPLOAD_REGION")
-        return cls(bucket, region) if bucket and region else None
+        endpoint = os.environ.get("DOCUMENT_UPLOAD_LOCAL_ENDPOINT")
+        access_key = os.environ.get("DOCUMENT_UPLOAD_LOCAL_ACCESS_KEY")
+        secret_key = os.environ.get("DOCUMENT_UPLOAD_LOCAL_SECRET_KEY")
+        ca_file = os.environ.get("DOCUMENT_UPLOAD_LOCAL_CA_FILE")
+        local = None
+        if any(value is not None for value in (endpoint, access_key, secret_key, ca_file)):
+            if not endpoint or not bucket or not region:
+                raise ValueError("Local S3 requires an explicit endpoint, bucket and region")
+            local = LocalS3Settings(endpoint, access_key or "", secret_key or "", ca_file)
+        return cls(bucket, region, local=local) if bucket and region else None
 
     def _s3(self):
         with self._client_lock:
             if self._client is None:
+                options = {}
+                if self._local is not None:
+                    options = {
+                        "endpoint_url": self._local.endpoint,
+                        "aws_access_key_id": self._local.access_key,
+                        "aws_secret_access_key": self._local.secret_key,
+                        "verify": self._local.ca_file or True,
+                    }
                 self._client = boto3.session.Session().client(
                     "s3",
                     region_name=self._region,
@@ -74,7 +112,10 @@ class S3DocumentStorage:
                         read_timeout=3,
                         retries={"total_max_attempts": 1},
                         ignore_configured_endpoint_urls=True,
+                        s3={"addressing_style": "path"} if self._local else None,
+                        proxies={} if self._local else None,
                     ),
+                    **options,
                 )
             return self._client
 
