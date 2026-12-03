@@ -120,7 +120,7 @@ From `apps/web`, run `npm ci` and `npm run dev` with Node.js 24. Open [Service s
 
 ### Verify workspace authorization
 
-From `apps/api`, opt in to the integration suite after migrating a local test database to `0002_workspace_identity`:
+From `apps/api`, opt in to the integration suite after migrating a local test database to the current Alembic head:
 
 ```sh
 RUN_POSTGRES_INTEGRATION=1 uv run --locked --env-file ../../.env pytest -q
@@ -155,3 +155,37 @@ Run MinIO with TLS and publish its API port on loopback. Create a private bucket
 The standard API uses path-style URLs for MinIO. The browser uploads directly to the configured endpoint and FastAPI confirms by checking metadata, checksum, and the PDF header. `python -m dev_upload` provides the in-memory quick-start simulator.
 
 The S3 adapter uses `DOCUMENT_UPLOAD_BUCKET` and `DOCUMENT_UPLOAD_REGION` with the AWS SDK credential chain. Real S3 requires a private bucket with conditional-write policy and CORS. Live identity-provider and AWS smoke tests require separate approval.
+
+## Extract text from verified PDFs locally
+
+Configure the standard API and a private TLS MinIO bucket as above. Apply Alembic revision `0003_document_ingestion` by upgrading to head before starting the updated API and worker. The migration queues previously verified documents. Existing objects must be available in the configured bucket for extraction to succeed.
+
+Install Poppler's `pdftoppm`, Tesseract, and its English language data for host runs. Run `tesseract --list-langs` to check for `eng`. From `apps/api`, start the worker in a separate terminal with the same database and MinIO settings as the API.
+
+```sh
+uv sync --locked
+uv run --locked --env-file ../../.env alembic upgrade head
+uv run --locked --env-file ../../.env alembic current
+uv run --locked --env-file ../../.env python -m app.extraction_worker
+```
+
+The worker defaults to explicit loopback MinIO configuration. Run it on Linux for the parser address-space cap. Build the Linux worker with `docker build --target worker -t enterprise-ai-worker apps/api` from the repository root. The image includes Poppler, Tesseract, and English data and runs the worker as an unprivileged user. For local MinIO, share its network namespace to reach its HTTPS loopback port, mount the CA file, and connect to PostgreSQL using its container-network address and port. Host processes use `POSTGRES_PORT=55432` if port `5432` is occupied.
+
+Sign in as a workspace admin and upload a synthetic text PDF or scan. Upload confirmation shows **Verified**. The **Text extraction** section shows **Queued**, **Running**, **Complete**, or **Failed** for each verified PDF in the active workspace. Page text lives in PostgreSQL. The worker uses embedded text where available and runs English OCR on textless pages with images. OCR handles up to eight such pages per document, renders each at up to 2,400 pixels on its long edge, and shares the parser's 25-second deadline. A successful extraction with zero text pages shows **Complete** with **No text found**. Encrypted or unreadable PDFs show **Failed**.
+
+Select **Retry extraction** for a failed result or **Reprocess** for a complete result with no text. The action queues a new attempt on the same verified upload. This also lets an admin OCR an image-only document that completed with empty text before OCR was available.
+
+### Configure the worker for Amazon S3
+
+Set `DOCUMENT_EXTRACTION_STORAGE=s3`, `DOCUMENT_UPLOAD_BUCKET`, and `DOCUMENT_UPLOAD_REGION`. Unset `DOCUMENT_UPLOAD_LOCAL_*`. Use the standard AWS SDK credential chain, preferably the workload's IAM role. Scope the worker's `s3:GetObject` permission to the document prefix in the configured private bucket and grant the read permissions required by the bucket's encryption policy. The download compares the full object's size and SHA-256 with PostgreSQL before parsing. Amazon S3 configuration is covered by an offline SDK test. Live AWS validation requires separate approval. [Boto3 credentials](https://docs.aws.amazon.com/boto3/latest/guide/credentials.html) · [S3 GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
+### Verify the backend and worker independently
+
+Use an isolated, migrated local PostgreSQL database and a private MinIO test bucket. Keep the standalone worker stopped during these tests so the integration checks can control claims deterministically. Run the two checks from `apps/api` with only synthetic fixtures.
+
+```sh
+RUN_POSTGRES_INTEGRATION=1 RUN_MINIO_INTEGRATION=1 uv run --locked --env-file ../../.env pytest -q tests/test_extraction_integration.py -k backend
+RUN_POSTGRES_INTEGRATION=1 RUN_MINIO_INTEGRATION=1 uv run --locked --env-file ../../.env pytest -q tests/test_extraction_integration.py -k worker
+```
+
+After the tests, start the standalone worker and run the browser upload flow against local Keycloak, MinIO, and PostgreSQL. The in-memory `dev_upload` simulator serves the upload flow. Its process-local objects are unavailable to a separate worker.

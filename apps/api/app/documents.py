@@ -9,11 +9,11 @@ from typing import Annotated, Literal
 from unicodedata import category
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import DBAPIError
 
 from app.document_storage import DocumentStorage, StorageUnavailable, upload_headers
@@ -24,6 +24,7 @@ from app.document_store import (
     Document,
     DocumentStore,
 )
+from app.extraction_store import STATUS_PAGE_SIZE, ExtractionStore
 from app.identity import DocumentAccess, IdentityError, document_access
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ class Principal:
 
 
 async def get_principal(request: Request) -> Principal | None:
-    access = await document_access(request)
+    access = await document_access(request, read_only=request.method == "GET")
     if access is None:
         return None
     return Principal(access.session.actor_id, access.tenant_id, access.is_admin, access)
@@ -104,7 +105,7 @@ class UploadRoute(APIRoute):
                 "%s",
                 json.dumps(
                     {
-                        "event": "document_upload",
+                        "event": "document_extraction" if self.name in {"list_extractions", "retry_extraction"} else "document_upload",
                         "operation": self.name,
                         "request_id": request_id,
                         "outcome": outcome,
@@ -176,6 +177,45 @@ class ErrorResponse(BaseModel):
     document_id: UUID | None = None
 
 
+class ExtractionStatus(BaseModel):
+    document_id: UUID
+    filename: str
+    verified_at: datetime
+    extraction_status: Literal["queued", "running", "complete", "failed"]
+    page_count: int | None
+    text_page_count: int | None
+    error_code: str | None
+    finished_at: datetime | None
+
+
+class ExtractionStatusPage(BaseModel):
+    items: list[ExtractionStatus]
+    next_cursor: str | None
+
+
+class RetryExtractionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finished_at: AwareDatetime
+
+
+class QueuedExtraction(BaseModel):
+    document_id: UUID
+    extraction_status: Literal["queued"] = "queued"
+
+
+def decode_status_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        value = base64.b64decode(cursor, altchars=b"-_", validate=True).decode("ascii")
+        timestamp, document_id = value.split("/")
+        verified_at = datetime.fromisoformat(timestamp)
+        if verified_at.utcoffset() != timedelta(0):
+            raise ValueError
+        return verified_at, UUID(document_id)
+    except ValueError:
+        raise UploadError(422, "invalid_request") from None
+
+
 def upload_storage(request: Request) -> DocumentStorage:
     storage = request.app.state.document_storage
     if storage is None:
@@ -205,6 +245,40 @@ Admin = Annotated[Principal, Depends(require_admin)]
 
 def document_store(request: Request, admin: Principal) -> DocumentStore:
     return DocumentStore(request.app.state.database, admin.access.recheck if admin.access else None)
+
+
+@router.get("/extractions", responses=error_responses)
+async def list_extractions(
+    admin: Admin, request: Request, cursor: Annotated[str | None, Query(max_length=120)] = None,
+) -> ExtractionStatusPage:
+    store = ExtractionStore(request.app.state.database)
+    rows = await store.status_page(
+        admin.tenant_id, decode_status_cursor(cursor) if cursor is not None else None,
+        admin.access.recheck if admin.access else None,
+    )
+    items = [ExtractionStatus(**row) for row in rows[:STATUS_PAGE_SIZE]]
+    next_cursor = None
+    if len(rows) > STATUS_PAGE_SIZE:
+        last = items[-1]
+        position = f"{last.verified_at.astimezone(UTC).isoformat()}/{last.document_id}"
+        next_cursor = base64.urlsafe_b64encode(position.encode("ascii")).decode("ascii")
+    return ExtractionStatusPage(items=items, next_cursor=next_cursor)
+
+
+@router.post("/{document_id}/extraction/retry", responses={404: {"model": ErrorResponse}, **error_responses})
+async def retry_extraction(
+    admin: Admin, document_id: UUID, payload: RetryExtractionRequest, request: Request,
+) -> QueuedExtraction:
+    outcome = await ExtractionStore(request.app.state.database).requeue(
+        admin.tenant_id, document_id, payload.finished_at,
+        admin.access.recheck if admin.access else None,
+    )
+    if outcome == "missing":
+        raise UploadError(404, "document_not_found")
+    request.state.document_id = document_id
+    if outcome == "changed":
+        raise UploadError(409, "extraction_changed", document_id)
+    return QueuedExtraction(document_id=document_id)
 
 
 @router.post("/uploads", responses={201: {"model": PendingUpload}, **error_responses})

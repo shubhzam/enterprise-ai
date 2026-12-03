@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { DocumentExtractions } from './DocumentExtractions'
 import { DocumentUpload } from './DocumentUpload'
 import { endSession, IdentityApiError, readSession, selectWorkspace, type SessionView } from './identityClient'
 import { clearActorIntents } from './uploadClient'
@@ -22,6 +23,7 @@ export function WorkspacePanel() {
   const [message, setMessage] = useState(loginMessage)
   const [check, setCheck] = useState<'checking' | 'available' | 'unavailable'>('checking')
   const [updating, setUpdating] = useState(false)
+  const [lastVerified, setLastVerified] = useState('')
   const request = useRef<AbortController | null>(null)
   const changing = useRef(false)
 
@@ -40,6 +42,8 @@ export function WorkspacePanel() {
       setCheck('unavailable')
     }
   }, [])
+
+  const onAccessFailure = useCallback(() => void refresh(), [refresh])
 
   useEffect(() => {
     void refresh()
@@ -94,6 +98,8 @@ export function WorkspacePanel() {
 
   const workspace = session?.active_workspace
   const checked = check === 'available'
+  const scope = session && workspace ? { actorId: session.actor_id, workspaceId: workspace.id } : null
+  const sessionKey = session ? `${session.actor_id}/${session.context_version}` : ''
 
   return (
     <>
@@ -153,13 +159,22 @@ export function WorkspacePanel() {
         )}
         {message && <p className="mt-3 text-sm text-slate-700" role="status">{message}</p>}
       </section>
-      {checked && !updating && session && workspace?.role === 'admin' && (
-        <DocumentUpload
-          key={session.actor_id + '/' + session.context_version}
-          auth={session}
-          scope={{ actorId: session.actor_id, workspaceId: workspace.id }}
-          onAccessFailure={() => void refresh()}
-        />
+      {checked && !updating && session && scope && workspace?.role === 'admin' && (
+        <>
+          <DocumentUpload
+            key={sessionKey}
+            auth={session}
+            scope={scope}
+            onAccessFailure={onAccessFailure}
+            onVerified={setLastVerified}
+          />
+          <DocumentExtractions
+            key={`${sessionKey}/${lastVerified}`}
+            scope={scope}
+            auth={session}
+            onAccessFailure={onAccessFailure}
+          />
+        </>
       )}
     </>
   )

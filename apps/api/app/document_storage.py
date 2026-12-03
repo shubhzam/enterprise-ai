@@ -1,9 +1,11 @@
 import base64
+import hashlib
 import os
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from math import floor
+from pathlib import Path
 from threading import Lock
 from typing import Literal, Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -13,7 +15,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from app.document_store import Document
+from app.document_store import MAX_UPLOAD_BYTES, MIN_UPLOAD_BYTES, Document
 
 Verification = Literal["missing", "verified", "object_mismatch", "invalid_pdf_header"]
 
@@ -40,6 +42,28 @@ class StorageUnavailable(Exception):
     def __init__(self, reason: str):
         self.reason = reason
         super().__init__(reason)
+
+
+@dataclass(frozen=True)
+class VerifiedSource:
+    key: str
+    size_bytes: int
+    content_type: str
+    sha256: str
+
+
+class SourceMissing(Exception):
+    pass
+
+
+class SourceMismatch(Exception):
+    pass
+
+
+def object_missing(error: ClientError) -> bool:
+    code = error.response.get("Error", {}).get("Code")
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return status == 404 and code in {"404", "NoSuchKey", "NotFound"}
 
 
 class DocumentStorage(Protocol):
@@ -168,9 +192,7 @@ class S3DocumentStorage:
             address = {"Bucket": self._bucket, "Key": document.object_key}
             head = client.head_object(**address, ChecksumMode="ENABLED")
         except ClientError as error:
-            code = error.response.get("Error", {}).get("Code")
-            status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if status == 404 and code in {"404", "NoSuchKey", "NotFound"}:
+            if object_missing(error):
                 return "missing"
             raise StorageUnavailable("head_failed") from None
         except BotoCoreError:
@@ -199,3 +221,37 @@ class S3DocumentStorage:
         if len(header) != 5:
             raise StorageUnavailable("invalid_range")
         return "verified" if header == b"%PDF-" else "invalid_pdf_header"
+
+    def download_verified(self, source: VerifiedSource, destination: Path) -> None:
+        if not MIN_UPLOAD_BYTES <= source.size_bytes <= MAX_UPLOAD_BYTES:
+            raise SourceMismatch
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            result = self._s3().get_object(Bucket=self._bucket, Key=source.key)
+            with closing(result["Body"]) as body:
+                if (
+                    result.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+                    or type(result.get("ContentLength")) is not int
+                    or result.get("ContentRange") is not None
+                ):
+                    raise StorageUnavailable("invalid_download")
+                if result["ContentLength"] != source.size_bytes or result.get("ContentType") != source.content_type:
+                    raise SourceMismatch
+                with destination.open("xb") as output:
+                    for chunk in body.iter_chunks(64 * 1024):
+                        size += len(chunk)
+                        if size > source.size_bytes:
+                            raise SourceMismatch
+                        digest.update(chunk)
+                        output.write(chunk)
+        except ClientError as error:
+            if object_missing(error):
+                raise SourceMissing from None
+            raise StorageUnavailable("download_failed") from None
+        except (BotoCoreError, KeyError):
+            raise StorageUnavailable("download_failed") from None
+        if size != source.size_bytes:
+            raise StorageUnavailable("incomplete_download")
+        if base64.b64encode(digest.digest()).decode("ascii") != source.sha256:
+            raise SourceMismatch

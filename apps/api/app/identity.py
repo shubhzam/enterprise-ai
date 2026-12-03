@@ -130,7 +130,7 @@ class DocumentAccess:
             await self.recheck(connection)
 
 
-async def document_access(request: Request) -> DocumentAccess | None:
+async def document_access(request: Request, *, read_only: bool = False) -> DocumentAccess | None:
     identity: Identity | None = getattr(request.app.state, "identity", None)
     if identity is None:
         return None
@@ -139,7 +139,10 @@ async def document_access(request: Request) -> DocumentAccess | None:
         return None
     async with identity.store.transaction() as connection:
         session = await identity.session(connection, handle)
-        identity.csrf(request, session)
+        if not read_only:
+            identity.csrf(request, session)
+        elif "origin" in request.headers:
+            identity.origin(request)
         identity.context(request, session)
         if session.workspace_id is None:
             raise IdentityError(403, "workspace_admin_required")

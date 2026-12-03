@@ -56,10 +56,11 @@ const retryLater = { stage: 'retry' as const, message: 'Upload could not be conf
 const secondaryButton =
   'rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
 
-export function DocumentUpload({ auth, scope, onAccessFailure }: {
+export function DocumentUpload({ auth, scope, onAccessFailure, onVerified }: {
   auth: UploadAuthorization
   scope: UploadScope
   onAccessFailure: () => void
+  onVerified: (documentId: string) => void
 }) {
   const [intent, setIntent] = useState(() => readIntent(scope))
   const [file, setFile] = useState<File | null>(null)
@@ -77,9 +78,10 @@ export function DocumentUpload({ auth, scope, onAccessFailure }: {
     saveIntent(scope, next)
   }
 
-  function showVerified() {
+  function showVerified(documentId: string) {
     retain(null)
     setStage('verified')
+    onVerified(documentId)
   }
 
   async function verify(documentId: string, signal: AbortSignal) {
@@ -91,7 +93,7 @@ export function DocumentUpload({ auth, scope, onAccessFailure }: {
       const result = await pending.unwrap()
       signal.throwIfAborted()
       if (result.status !== 'verified') throw new UploadApiError('request_failed')
-      showVerified()
+      showVerified(result.document_id)
     } finally {
       signal.removeEventListener('abort', pending.abort)
     }
@@ -142,7 +144,7 @@ export function DocumentUpload({ auth, scope, onAccessFailure }: {
       signal.throwIfAborted()
       if (!upload) return
       if (upload.status === 'verified') {
-        showVerified()
+        showVerified(upload.document_id)
         return
       }
       retain({ ...current, documentId: upload.document_id })

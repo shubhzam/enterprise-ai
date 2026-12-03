@@ -20,6 +20,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.extraction_schema import extractions
+
 PDF_CONTENT_TYPE = "application/pdf"
 MIN_UPLOAD_BYTES = 5
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -121,4 +123,11 @@ class DocumentStore:
             row = (await connection.execute(statement)).mappings().one_or_none()
             if row is None:
                 row = (await connection.execute(select(documents).where(*scoped))).mappings().one()
+            elif rejection_reason is None:
+                await connection.execute(
+                    insert(extractions).values(
+                        tenant_id=document.tenant_id, document_id=document.id, status="queued",
+                        attempt_count=0, available_at=func.statement_timestamp(),
+                    ).on_conflict_do_nothing(index_elements=[extractions.c.tenant_id, extractions.c.document_id])
+                )
             return Document(**row)

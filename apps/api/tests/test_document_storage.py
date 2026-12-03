@@ -1,5 +1,7 @@
 import asyncio
 import hashlib
+import json
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
@@ -8,10 +10,13 @@ from uuid import uuid4
 import boto3
 import pytest
 from botocore.config import Config
+from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from app.document_storage import S3DocumentStorage, StorageUnavailable, checksum_header
+from app.document_storage import S3DocumentStorage, StorageUnavailable, VerifiedSource, checksum_header
 from app.document_store import Document
+from app.extraction_download import LOCAL_SETTINGS, extraction_storage, main, storage_environment
+from app.extraction_limits import ChildExit
 
 BUCKET = "synthetic-enterprise-ai-uploads"
 
@@ -96,6 +101,53 @@ def test_local_storage_signs_for_explicit_loopback_with_local_credentials(docume
     assert parts.netloc == "127.0.0.1:18444"
     assert parts.path == f"/{BUCKET}/{document.object_key}"
     assert parse_qs(parts.query)["X-Amz-Credential"][0].split("/")[0] == "synthetic-local-key"
+
+
+def test_worker_s3_download_uses_sdk_credentials_and_verifies_bytes(document, monkeypatch, tmp_path):
+    for name in LOCAL_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {
+        "DOCUMENT_EXTRACTION_STORAGE": "s3", "DOCUMENT_UPLOAD_BUCKET": BUCKET,
+        "DOCUMENT_UPLOAD_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "synthetic-key",
+        "AWS_SECRET_ACCESS_KEY": "synthetic-secret", "AWS_SESSION_TOKEN": "synthetic-session",
+        "AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL_S3": "https://unused.example.test",
+        "POSTGRES_PASSWORD": "synthetic-database-secret",
+    }.items():
+        monkeypatch.setenv(name, value)
+    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    environment = storage_environment()
+    assert environment["AWS_SESSION_TOKEN"] == "synthetic-session"
+    assert "POSTGRES_PASSWORD" not in environment and "AWS_ENDPOINT_URL_S3" not in environment
+    client = extraction_storage()._s3()
+    assert urlsplit(client.meta.endpoint_url).hostname == "s3.amazonaws.com"
+    monkeypatch.setattr(S3DocumentStorage, "_s3", lambda _: client)
+    body = b"%PDF-1.7\nsynthetic"
+    source = VerifiedSource(document.object_key, len(body), "application/pdf", checksum_header(document))
+    manifest = tmp_path / "source.json"
+    manifest.write_text(json.dumps(asdict(source)))
+    destination = tmp_path / "synthetic.pdf"
+    with Stubber(client) as stub:
+        stub.add_response("get_object", {
+            "ResponseMetadata": {"HTTPStatusCode": 200}, "ContentType": "application/pdf",
+            "ContentLength": len(body), "Body": StreamingBody(BytesIO(body), len(body)),
+        }, {"Bucket": BUCKET, "Key": document.object_key})
+        assert main(manifest, destination) == ChildExit.OK
+        stub.assert_no_pending_responses()
+    assert destination.read_bytes() == body
+
+
+def test_worker_defaults_to_minio_and_rejects_mixed_s3_configuration(monkeypatch):
+    for name in (*LOCAL_SETTINGS, "DOCUMENT_EXTRACTION_STORAGE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DOCUMENT_UPLOAD_BUCKET", BUCKET)
+    monkeypatch.setenv("DOCUMENT_UPLOAD_REGION", "us-east-1")
+    with pytest.raises(ValueError, match="MinIO extraction requires"):
+        storage_environment()
+    monkeypatch.setenv("DOCUMENT_EXTRACTION_STORAGE", "s3")
+    monkeypatch.setenv("DOCUMENT_UPLOAD_LOCAL_ENDPOINT", "https://127.0.0.1:18444")
+    with pytest.raises(ValueError, match="MinIO settings to be unset"):
+        storage_environment()
 
 
 @pytest.mark.parametrize(("endpoint", "message"), [
