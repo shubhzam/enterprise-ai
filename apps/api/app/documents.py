@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -21,6 +22,9 @@ from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import DBAPIError
 
+from app.document_answers import (
+    ANSWER_TIMEOUT_SECONDS, AnswerEvidenceChanged, AnswerRequest, AnswerView, InvalidSelection, ask_answer, latest_answer,
+)
 from app.document_search import SearchPage, SearchRequest, search_pages
 from app.document_source import resolve_source
 from app.document_storage import (
@@ -40,6 +44,8 @@ from app.identity import DocumentAccess, IdentityError, document_access
 logger = logging.getLogger(__name__)
 UPLOAD_WINDOW = timedelta(minutes=5)
 DOCUMENT_EVENTS = {
+    "answer_documents": "document_answers",
+    "read_latest_answer": "document_answers",
     "search_documents": "document_search",
     "open_document_source": "document_source",
     "list_extractions": "document_extraction",
@@ -268,6 +274,26 @@ async def search_documents(admin: Admin, payload: SearchRequest, request: Reques
     return await search_pages(
         request.app.state.database, admin.tenant_id, payload, admin.access.recheck if admin.access else None,
     )
+
+
+@router.post("/answers", responses=error_responses, max_body_size=4096)
+async def answer_documents(admin: Admin, payload: AnswerRequest, request: Request) -> AnswerView:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    try:
+        async with asyncio.timeout(ANSWER_TIMEOUT_SECONDS):
+            return await ask_answer(request.app.state.database, admin.access, payload.question)
+    except AnswerEvidenceChanged:
+        raise UploadError(409, "answer_evidence_changed") from None
+    except (InvalidSelection, TimeoutError):
+        raise UploadError(503, "document_answers_unavailable") from None
+
+
+@router.get("/answers/latest", responses=error_responses)
+async def read_latest_answer(admin: Admin, request: Request) -> AnswerView:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    return await latest_answer(request.app.state.database, admin.access)
 
 
 async def source_resources():

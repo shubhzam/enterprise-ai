@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { DocumentAnswers } from './DocumentAnswers'
 import { DocumentExtractions } from './DocumentExtractions'
 import { DocumentSearch } from './DocumentSearch'
 import { DocumentUpload } from './DocumentUpload'
@@ -176,6 +177,7 @@ export function WorkspacePanel() {
             onAccessFailure={onAccessFailure}
           />
           <DocumentSearch key={`${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
+          <DocumentAnswers key={`answers/${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
         </>
       )}
     </>

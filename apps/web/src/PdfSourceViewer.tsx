@@ -15,10 +15,13 @@ const controls =
   'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
 const maximumCanvasEdge = 1800
 
-export function PdfSourceViewer({ hit, trigger, contextVersion, onClose, onAccessFailure, onCitationIssue }: {
+export function PdfSourceViewer({
+  hit, trigger, contextVersion, returnLabel = 'Back to results', onClose, onAccessFailure, onCitationIssue,
+}: {
   hit: Citation
   trigger: HTMLButtonElement
   contextVersion: string
+  returnLabel?: string
   onClose: () => void
   onAccessFailure: () => void
   onCitationIssue: (hit: Citation, issue: CitationIssue) => void
@@ -166,7 +169,7 @@ export function PdfSourceViewer({ hit, trigger, contextVersion, onClose, onAcces
           <h3 id={titleId} className="text-lg font-semibold wrap-anywhere">{hit.filename}</h3>
           <p className="text-sm text-slate-600">Page {page}{pdf ? ` of ${pdf.numPages}` : ''}</p>
         </div>
-        <button type="button" className={controls} onClick={onClose}>Back to results</button>
+        <button type="button" className={controls} onClick={onClose}>{returnLabel}</button>
       </header>
       {pdf && (
         <nav aria-label="PDF pages" className="mt-3 flex gap-2">
