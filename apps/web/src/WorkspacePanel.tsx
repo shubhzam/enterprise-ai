@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { DocumentExtractions } from './DocumentExtractions'
+import { DocumentSearch } from './DocumentSearch'
 import { DocumentUpload } from './DocumentUpload'
 import { endSession, IdentityApiError, readSession, selectWorkspace, type SessionView } from './identityClient'
 import { clearActorIntents } from './uploadClient'
@@ -174,6 +175,7 @@ export function WorkspacePanel() {
             auth={session}
             onAccessFailure={onAccessFailure}
           />
+          <DocumentSearch key={`${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
         </>
       )}
     </>

@@ -16,6 +16,7 @@ from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import DBAPIError
 
+from app.document_search import SearchPage, SearchRequest, search_pages
 from app.document_storage import DocumentStorage, StorageUnavailable, upload_headers
 from app.document_store import (
     MAX_UPLOAD_BYTES,
@@ -29,6 +30,11 @@ from app.identity import DocumentAccess, IdentityError, document_access
 
 logger = logging.getLogger(__name__)
 UPLOAD_WINDOW = timedelta(minutes=5)
+DOCUMENT_EVENTS = {
+    "search_documents": "document_search",
+    "list_extractions": "document_extraction",
+    "retry_extraction": "document_extraction",
+}
 
 
 @dataclass(frozen=True)
@@ -105,7 +111,7 @@ class UploadRoute(APIRoute):
                 "%s",
                 json.dumps(
                     {
-                        "event": "document_extraction" if self.name in {"list_extractions", "retry_extraction"} else "document_upload",
+                        "event": DOCUMENT_EVENTS.get(self.name, "document_upload"),
                         "operation": self.name,
                         "request_id": request_id,
                         "outcome": outcome,
@@ -245,6 +251,13 @@ Admin = Annotated[Principal, Depends(require_admin)]
 
 def document_store(request: Request, admin: Principal) -> DocumentStore:
     return DocumentStore(request.app.state.database, admin.access.recheck if admin.access else None)
+
+
+@router.post("/search", responses=error_responses, max_body_size=4096)
+async def search_documents(admin: Admin, payload: SearchRequest, request: Request) -> SearchPage:
+    return await search_pages(
+        request.app.state.database, admin.tenant_id, payload, admin.access.recheck if admin.access else None,
+    )
 
 
 @router.get("/extractions", responses=error_responses)
