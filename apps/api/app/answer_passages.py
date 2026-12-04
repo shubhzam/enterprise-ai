@@ -34,6 +34,13 @@ _MONTHS = (
 )
 _STEMS = {"prices": "price", "costs": "cost", "windows": "window", "dates": "date", "policies": "policy"}
 _FILLER = re.compile(r"^(?:please\s+)?(?:(?:can|could) you tell me\s+|tell me\s+)?", re.IGNORECASE)
+_ACCESS_REVIEW_QUESTIONS = tuple(re.compile(pattern, re.IGNORECASE | re.ASCII) for pattern in (
+    r"how (?:often|frequently) do we (?:review|reassess) ([a-z][a-z0-9]{1,31}) (?:access|permissions)",
+    r"how (?:often|frequently) is ([a-z][a-z0-9]{1,31}) access (?:reviewed|reassessed)",
+    r"how (?:often|frequently) are ([a-z][a-z0-9]{1,31}) permissions (?:reviewed|reassessed)",
+))
+_ACCESS_REVIEW_LABELS = ("access review window", "access review interval", "permission review cadence")
+_COMPLETION_ONLY = re.compile(r"\b(?:time allowed|deadline)\s+to\s+complete\b", re.IGNORECASE)
 FactKind = Literal["duration", "date", "person", "number", "definition"]
 
 
@@ -42,6 +49,7 @@ class QuestionIntent:
     subject: str
     kind: FactKind
     unit: str | None = None
+    access_review_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,12 @@ def question_intent(question: str) -> QuestionIntent | None:
     cost = re.fullmatch(r"how much does (.+?) cost", query)
     if cost:
         return QuestionIntent(_ARTICLE.sub("", cost[1]) + " cost", "number")
+    normalized = _FILLER.sub("", " ".join(question.split())).rstrip("?.").strip()
+    for template in _ACCESS_REVIEW_QUESTIONS:
+        if match := template.fullmatch(normalized):
+            entity = match[1].lower()
+            labels = tuple(f"{entity} {label}" for label in _ACCESS_REVIEW_LABELS)
+            return QuestionIntent(labels[0], "duration", access_review_labels=labels)
     return None
 
 
@@ -126,7 +140,14 @@ def passage_value(intent: QuestionIntent, passage: str) -> tuple[str, ...] | Non
     ):
         return None
     relation = _RELATION.search(passage)
-    if relation is None or subject_words(passage[:relation.start()]) != subject_words(intent.subject):
+    if relation is None:
+        return None
+    subject = passage[:relation.start()]
+    if intent.access_review_labels:
+        subject = _ARTICLE.sub("", subject)
+        if not subject.isascii() or subject.lower() not in intent.access_review_labels:
+            return None
+    elif subject_words(subject) != subject_words(intent.subject):
         return None
     return value_key(intent, passage[relation.end():].rstrip(".!").strip())
 
@@ -147,15 +168,21 @@ def page_passages(page: str) -> Iterator[tuple[int, str]]:
         yield end - len(left), left.rstrip()
 
 
+def supported_passages(intent: QuestionIntent, page: str) -> Iterator[tuple[int, str, tuple[str, ...]]]:
+    if intent.access_review_labels and (_ANSWER_DIRECTIVE.search(page) or _COMPLETION_ONLY.search(page)):
+        return
+    for start, passage in page_passages(page):
+        match = passage_value(intent, passage)
+        if match is not None:
+            yield start, passage, match
+
+
 def select_passages(intent: QuestionIntent, pages: Mapping[UUID, str]) -> tuple[PassageSelection, ...]:
     selections = []
     value = None
     remaining = MAX_EXCERPT
     for handle, page in pages.items():
-        for start, passage in page_passages(page):
-            match = passage_value(intent, passage)
-            if match is None:
-                continue
+        for start, passage, match in supported_passages(intent, page):
             if value is not None and value != match:
                 return ()
             value = match

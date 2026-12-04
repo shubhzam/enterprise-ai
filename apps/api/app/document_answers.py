@@ -13,8 +13,8 @@ from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.answer_passages import (
-    MAX_EXCERPT, MAX_PASSAGES, PassageSelection, QuestionIntent, page_passages, passage_value, question_intent,
-    select_passages, subject_words,
+    MAX_EXCERPT, MAX_PASSAGES, PassageSelection, QuestionIntent, question_intent, select_passages, subject_words,
+    supported_passages,
 )
 from app.document_search import SearchRequest
 from app.document_store import DATABASE_TIMEOUT_SECONDS, documents
@@ -34,29 +34,51 @@ answers = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+_CANDIDATE_COLUMNS = """
+    p.document_id, d.filename, p.page_number, p.text,
+    e.finished_at AS extraction_finished_at, d.object_key, d.expected_sha256,
+    d.expected_size_bytes, d.expected_content_type
+"""
+_PAGE_JOINS = """
+    FROM document_pages AS p
+    JOIN document_extractions AS e ON e.tenant_id = p.tenant_id AND e.document_id = p.document_id
+    JOIN documents AS d ON d.tenant_id = p.tenant_id AND d.id = p.document_id
+"""
+_PAGE_SCOPE = """
+    p.tenant_id = :tenant_id AND d.status = 'verified' AND e.status = 'complete'
+    AND p.page_number BETWEEN 1 AND e.page_count
+"""
+
 # Ordering strict matches first fills the remaining slots with wider lexical matches.
-RETRIEVE = text("""
+RETRIEVE = text(f"""
     WITH q AS MATERIALIZED (
         SELECT plainto_tsquery('pg_catalog.english'::regconfig, :strict_terms) AS strict,
                websearch_to_tsquery('pg_catalog.english'::regconfig, :wide_terms) AS wide,
                tsvector_to_array(to_tsvector('pg_catalog.english'::regconfig, :strict_terms)) AS lexemes
     )
-    SELECT p.document_id, d.filename, p.page_number, p.text,
-           e.finished_at AS extraction_finished_at, d.object_key, d.expected_sha256,
-           d.expected_size_bytes, d.expected_content_type
-    FROM document_pages AS p
-    JOIN document_extractions AS e ON e.tenant_id = p.tenant_id AND e.document_id = p.document_id
-    JOIN documents AS d ON d.tenant_id = p.tenant_id AND d.id = p.document_id
+    SELECT {_CANDIDATE_COLUMNS}
+    {_PAGE_JOINS}
     CROSS JOIN q
     CROSS JOIN LATERAL (SELECT to_tsvector('pg_catalog.english'::regconfig, p.text) AS vector) AS v
-    WHERE p.tenant_id = :tenant_id AND d.status = 'verified' AND e.status = 'complete'
-      AND p.page_number <= e.page_count AND numnode(q.wide) > 0 AND v.vector @@ q.wide
+    WHERE {_PAGE_SCOPE} AND numnode(q.wide) > 0 AND v.vector @@ q.wide
     ORDER BY (v.vector @@ q.strict) DESC,
              (SELECT count(*) FROM unnest(q.lexemes) AS lexeme
               WHERE lexeme = ANY(tsvector_to_array(v.vector))) DESC,
              ts_rank_cd(v.vector, q.wide, 2) DESC, d.verified_at DESC, p.document_id, p.page_number
     LIMIT :candidate_limit
 """)
+_ACCESS_REVIEW_PAGES = f"""
+    {_PAGE_JOINS}
+    WHERE {_PAGE_SCOPE}
+      AND EXISTS (
+          SELECT 1 FROM unnest(CAST(:labels AS text[])) AS approved(label)
+          WHERE strpos(lower(p.text COLLATE "C"), approved.label) > 0
+      )
+    ORDER BY d.verified_at DESC, p.document_id, p.page_number
+    LIMIT :candidate_limit
+"""
+RETRIEVE_ACCESS_REVIEW = text(f"SELECT {_CANDIDATE_COLUMNS} {_ACCESS_REVIEW_PAGES}")
+ACCESS_REVIEW_KEYS = text(f"SELECT p.document_id, p.page_number {_ACCESS_REVIEW_PAGES}")
 
 
 class AnswerRequest(BaseModel):
@@ -140,12 +162,18 @@ async def answer_transaction(engine: AsyncEngine, access: DocumentAccess) -> Asy
 async def retrieve(
     engine: AsyncEngine, access: DocumentAccess, intent: QuestionIntent,
 ) -> dict[UUID, Candidate]:
-    terms = [word for word in dict.fromkeys(subject_words(intent.subject)) if word != "or"]
-    async with answer_transaction(engine, access) as connection:
-        rows = (await connection.execute(RETRIEVE, {
+    if intent.access_review_labels:
+        statement = RETRIEVE_ACCESS_REVIEW
+        parameters = access_review_parameters(access.tenant_id, intent)
+    else:
+        terms = [word for word in dict.fromkeys(subject_words(intent.subject)) if word != "or"]
+        statement = RETRIEVE
+        parameters = {
             "strict_terms": " ".join(terms), "wide_terms": " OR ".join(terms),
             "tenant_id": access.tenant_id, "candidate_limit": MAX_CANDIDATES,
-        })).mappings().all()
+        }
+    async with answer_transaction(engine, access) as connection:
+        rows = (await connection.execute(statement, parameters)).mappings().all()
 
     return {
         uuid4(): Candidate(Evidence(
@@ -158,6 +186,13 @@ async def retrieve(
     }
 
 
+def access_review_parameters(tenant_id: UUID, intent: QuestionIntent) -> dict:
+    return {
+        "tenant_id": tenant_id, "labels": list(intent.access_review_labels),
+        "candidate_limit": MAX_CANDIDATES + 1,
+    }
+
+
 def validate_selections(
     intent: QuestionIntent, candidates: dict[UUID, Candidate], selections: tuple[PassageSelection, ...],
 ) -> list[SavedPassage]:
@@ -166,6 +201,7 @@ def validate_selections(
     passages = []
     handles = set()
     remaining = MAX_EXCERPT
+    selected_value = None
     for selection in selections:
         if not isinstance(selection, PassageSelection) or not isinstance(selection.handle, UUID):
             raise InvalidSelection
@@ -178,13 +214,22 @@ def validate_selections(
         ):
             raise InvalidSelection
         excerpt = candidate.text[selection.start:selection.end]
-        if passage_value(intent, excerpt) is None or not any(
-            start == selection.start and passage == excerpt for start, passage in page_passages(candidate.text)
-        ):
+        value = next((
+            match for start, passage, match in supported_passages(intent, candidate.text)
+            if start == selection.start and passage == excerpt
+        ), None)
+        if value is None:
             raise InvalidSelection
+        selected_value = value
         passages.append(SavedPassage(text=excerpt, evidence=candidate.evidence))
         handles.add(selection.handle)
         remaining -= len(excerpt)
+    if passages and intent.access_review_labels and any(
+        value != selected_value
+        for candidate in candidates.values()
+        for _, _, value in supported_passages(intent, candidate.text)
+    ):
+        raise InvalidSelection
     return passages
 
 
@@ -250,10 +295,14 @@ async def ask_answer(engine: AsyncEngine, access: DocumentAccess, question: str)
     passages = []
     if intent is not None:
         candidates = await retrieve(engine, access, intent)
-        selected = await asyncio.to_thread(
-            select_passages, intent, {key: candidate.text for key, candidate in candidates.items()},
-        )
-        passages = validate_selections(intent, candidates, selected)
+        if len(candidates) <= MAX_CANDIDATES:
+            selected = await asyncio.to_thread(
+                select_passages, intent, {key: candidate.text for key, candidate in candidates.items()},
+            )
+            if intent.access_review_labels:
+                passages = await asyncio.to_thread(validate_selections, intent, candidates, selected)
+            else:
+                passages = validate_selections(intent, candidates, selected)
     status = "answered" if passages else "insufficient_evidence"
     values = {
         "question": question, "status": status,
@@ -261,8 +310,15 @@ async def ask_answer(engine: AsyncEngine, access: DocumentAccess, question: str)
         "updated_at": func.clock_timestamp(),
     }
     statement = insert(answers).values(**values, tenant_id=access.tenant_id, actor_id=access.session.actor_id)
+    evidence = [page.evidence for page in candidates.values()]
     async with answer_transaction(engine, access) as connection:
-        if not await evidence_is_current(connection, access.tenant_id, [page.evidence for page in candidates.values()]):
+        if intent is not None and intent.access_review_labels:
+            current = await connection.execute(ACCESS_REVIEW_KEYS, access_review_parameters(access.tenant_id, intent))
+            if {(row.document_id, row.page_number) for row in current} != {
+                (item.citation.document_id, item.citation.page_number) for item in evidence
+            }:
+                raise AnswerEvidenceChanged
+        if not await evidence_is_current(connection, access.tenant_id, evidence):
             raise AnswerEvidenceChanged
         updated_at = await connection.scalar(
             statement.on_conflict_do_update(index_elements=[answers.c.tenant_id, answers.c.actor_id], set_=values)
