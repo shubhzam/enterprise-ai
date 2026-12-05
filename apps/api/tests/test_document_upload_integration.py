@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from app.document_storage import SignedUpload, StorageUnavailable
 from app.document_store import DocumentStore, documents
@@ -59,8 +59,14 @@ def run_flow():
                 async with app.router.lifespan_context(app):
                     app.state.document_storage = storage
                     transport = httpx.ASGITransport(app=app)
-                    async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
-                        await test(api, storage, identity)
+                    try:
+                        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+                            await test(api, storage, identity)
+                    finally:
+                        # Verified fixtures enqueue jobs that later worker tests can claim.
+                        if storage.signed:
+                            async with app.state.database.begin() as connection:
+                                await connection.execute(delete(documents).where(documents.c.id.in_(storage.signed)))
             finally:
                 app.dependency_overrides.pop(get_principal, None)
 

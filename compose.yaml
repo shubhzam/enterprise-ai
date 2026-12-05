@@ -16,6 +16,14 @@ services:
       <<: *database_environment
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
+      ENTERPRISE_METRICS_ENABLED: ${ENTERPRISE_METRICS_ENABLED:-1}
+      ENTERPRISE_SEMANTIC_ENABLED: ${ENTERPRISE_SEMANTIC_ENABLED:-0}
+      AWS_REGION: ${AWS_REGION:-}
+      PINECONE_INDEX_HOST: ${PINECONE_INDEX_HOST:-}
+      PINECONE_API_KEY: ${PINECONE_API_KEY:-}
+      ENTERPRISE_GEMINI_ENABLED: ${ENTERPRISE_GEMINI_ENABLED:-0}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
     ports:
       - "127.0.0.1:8000:8000"
 
@@ -25,6 +33,25 @@ services:
       API_PROXY_TARGET: http://api:8000
     ports:
       - "127.0.0.1:5173:5173"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-enterprise-ai-local-only}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/opt/enterprise-ai/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
 
 volumes:
   postgres_data:

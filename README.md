@@ -189,3 +189,35 @@ RUN_POSTGRES_INTEGRATION=1 RUN_MINIO_INTEGRATION=1 uv run --locked --env-file ..
 ```
 
 After the tests, start the standalone worker and run the browser upload flow against local Keycloak, MinIO, and PostgreSQL. The in-memory `dev_upload` simulator serves the upload flow. Its process-local objects are unavailable to a separate worker.
+
+## Local observability
+
+Start the optional Prometheus and Grafana services with `docker compose --profile observability up --build -d`. Prometheus scrapes the API on the Compose network and publishes its UI at [Prometheus](http://127.0.0.1:9090/). Open [Grafana](http://127.0.0.1:3000/) and select **Enterprise AI API** for request rate, p95 latency, and error rate. The local Grafana user is `admin`. Set `GRAFANA_ADMIN_PASSWORD` to use a different password from the Compose development default `enterprise-ai-local-only`. If port 9090 or 3000 is in use, adjust the host port mapping for the observability service.
+
+The API exposes `/metrics` only when `ENTERPRISE_METRICS_ENABLED=1`. Compose enables it on the local stack. Host runs can set the variable before starting the API. Metric labels use route templates, a bounded set of HTTP methods, and status classes. Keep the scrape endpoint on the internal monitoring network when deploying.
+
+## Semantic search and Gemini answers
+
+Keyword search and extractive answers work with local PostgreSQL, MinIO, and the mock identity provider. For a separately configured semantic deployment, use a Pinecone dense cosine index with 512 dimensions and an AWS identity that can invoke Titan Text Embeddings V2. Set these server-side values in your local environment:
+
+| Variable | Purpose |
+| --- | --- |
+| `ENTERPRISE_SEMANTIC_ENABLED=1` | Enable the Titan and Pinecone paths. |
+| `AWS_REGION` | Region used by the Bedrock runtime. The AWS SDK uses its normal credentials chain. |
+| `PINECONE_INDEX_HOST` | The index DNS name without a protocol or path. |
+| `PINECONE_API_KEY` | API credential with access to the index. |
+| `ENTERPRISE_GEMINI_ENABLED=1`, `GEMINI_API_KEY`, `GEMINI_MODEL` | Optionally enable Google Gemini for questions outside the deterministic grammar. |
+
+Apply migrations, then index a verified, completely extracted test document. From `apps/api`:
+
+```sh
+uv run --locked --env-file ../../.env python -m app.document_semantic --workspace "$workspace_id" --document "$document_id"
+```
+
+For ongoing indexing in an authorized workspace, pass `--watch` instead of `--document` and keep the command running as a separate process. The workspace is the unit of both indexing and search. Titan receives page chunks at index time and a query at search time. Pinecone stores the vectors with source IDs. PostgreSQL publishes only successfully indexed extraction generations and supplies the current excerpts and original page citations. Use an index dedicated to this application. Reindex each workspace when changing indexes.
+
+**Search by meaning** uses the vector index. When Gemini is also configured, the LangGraph workflow can ask Gemini to choose and review an excerpt for an unrecognized question. Google receives bounded evidence excerpts and the question. The API publishes the original excerpt after evidence and access checks. Keyword search and the deterministic answer path can be used without the optional credentials.
+
+## Answer history and approval queue
+
+Workspace admins can reopen their past questions under **Answer history** and mark an answer as helpful or unhelpful. The latest-answer view restores independently. Under **Approvals**, an admin can submit a document deletion or policy change for review. The queue records the requester, reviewer, timestamp and terminal decision. Document changes require a separate operation. Admins can read recent audit events through `GET /api/documents/approvals/audit` using the same active workspace session. The local regression suite exercises simultaneous decisions and workspace isolation.

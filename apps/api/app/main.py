@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from time import monotonic
@@ -18,9 +19,12 @@ from app.access_log import configure_access_log
 from app.database import check_database
 from app.document_storage import DocumentStorage, S3DocumentStorage
 from app.documents import router as document_router
+from app.gemini_answers import GeminiAnswers, GeminiUnavailable
 from app.identity import Identity, router as identity_router
 from app.identity_store import IdentityStore
+from app.metrics import configure_metrics
 from app.oidc import IdentitySettings, OidcClient
+from app.semantic_providers import SemanticProviders, SemanticUnavailable
 from app.settings import DatabaseSettings
 
 logger = logging.getLogger(__name__)
@@ -56,6 +60,20 @@ async def lifespan(
         )
         application.state.document_source_limit = anyio.CapacityLimiter(8)
         application.state.identity = None
+        application.state.semantic = None
+        application.state.gemini = None
+        try:
+            application.state.semantic = SemanticProviders.from_environment()
+        except SemanticUnavailable:
+            logger.warning("Semantic search configuration unavailable.")
+        if application.state.semantic is not None:
+            stack.push_async_callback(application.state.semantic.close)
+            try:
+                application.state.gemini = GeminiAnswers.from_environment()
+            except GeminiUnavailable:
+                logger.warning("Gemini configuration unavailable.")
+            if application.state.gemini is not None:
+                stack.push_async_callback(application.state.gemini.close)
         if identity_settings is not None:
             client = await stack.enter_async_context(httpx.AsyncClient(
                 transport=oidc_transport, trust_env=False, follow_redirects=False, timeout=5,
@@ -125,6 +143,8 @@ def create_app(
     application.include_router(probes)
     application.include_router(identity_router)
     application.include_router(document_router)
+    if os.environ.get("ENTERPRISE_METRICS_ENABLED") == "1":
+        configure_metrics(application)
     return application
 
 

@@ -133,11 +133,19 @@ def value_key(intent: QuestionIntent, value: str) -> tuple[str, ...] | None:
     return None
 
 
+def contains_answer_directive(text: str) -> bool:
+    return _ANSWER_DIRECTIVE.search(text) is not None
+
+
+def is_factual_passage(passage: str) -> bool:
+    return bool(
+        passage and len(passage) <= MAX_EXCERPT and not passage.endswith("?")
+        and not _NONFACTUAL.search(passage) and not contains_answer_directive(passage)
+    )
+
+
 def passage_value(intent: QuestionIntent, passage: str) -> tuple[str, ...] | None:
-    if (
-        not passage or len(passage) > MAX_EXCERPT or passage.endswith("?")
-        or _NONFACTUAL.search(passage) or _ANSWER_DIRECTIVE.search(passage)
-    ):
+    if not is_factual_passage(passage):
         return None
     relation = _RELATION.search(passage)
     if relation is None:

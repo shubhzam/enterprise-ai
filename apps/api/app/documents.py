@@ -23,9 +23,16 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from sqlalchemy.exc import DBAPIError
 
 from app.document_answers import (
-    ANSWER_TIMEOUT_SECONDS, AnswerEvidenceChanged, AnswerRequest, AnswerView, InvalidSelection, ask_answer, latest_answer,
+    ANSWER_TIMEOUT_SECONDS, MODEL_ANSWER_TIMEOUT_SECONDS, AnswerEvidenceChanged, AnswerHistory, AnswerRequest,
+    AnswerView, FeedbackRequest, InvalidSelection,
+    ask_answer, historical_answer, latest_answer, list_answer_history, save_answer_feedback,
+)
+from app.document_approvals import (
+    Approval, ApprovalConflict, ApprovalDecision, ApprovalRequest, ApprovalStatus,
+    decide_approval, list_approvals, submit_approval,
 )
 from app.document_search import SearchPage, SearchRequest, search_pages
+from app.document_semantic import semantic_search
 from app.document_source import resolve_source
 from app.document_storage import (
     DocumentSourceStorage, DocumentStorage, SourceMismatch, SourceMissing, StorageUnavailable, upload_headers,
@@ -40,13 +47,23 @@ from app.document_store import (
 from app.extraction_limits import MAX_PAGES
 from app.extraction_store import STATUS_PAGE_SIZE, ExtractionStore
 from app.identity import DocumentAccess, IdentityError, document_access
+from app.semantic_providers import SemanticUnavailable
+from app.workspace_audit import AuditEvent, list_audit_events
 
 logger = logging.getLogger(__name__)
 UPLOAD_WINDOW = timedelta(minutes=5)
 DOCUMENT_EVENTS = {
     "answer_documents": "document_answers",
     "read_latest_answer": "document_answers",
+    "read_answer_history": "document_answers",
+    "read_historical_answer": "document_answers",
+    "record_answer_feedback": "document_answers",
+    "create_approval": "document_approvals",
+    "read_approvals": "document_approvals",
+    "resolve_approval": "document_approvals",
+    "read_approval_audit": "document_approvals",
     "search_documents": "document_search",
+    "search_semantic_documents": "document_search",
     "open_document_source": "document_source",
     "list_extractions": "document_extraction",
     "retry_extraction": "document_extraction",
@@ -276,13 +293,33 @@ async def search_documents(admin: Admin, payload: SearchRequest, request: Reques
     )
 
 
+@router.post("/search/semantic", responses=error_responses, max_body_size=4096)
+async def search_semantic_documents(admin: Admin, payload: SearchRequest, request: Request) -> SearchPage:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    providers = request.app.state.semantic
+    if providers is None:
+        raise UploadError(503, "semantic_search_unavailable")
+    if payload.page != 1:
+        raise UploadError(422, "invalid_request")
+    try:
+        async with asyncio.timeout(8):
+            hits = await semantic_search(request.app.state.database, admin.access, providers, payload.query)
+    except (SemanticUnavailable, TimeoutError):
+        raise UploadError(503, "semantic_search_unavailable") from None
+    return SearchPage(items=[match.hit for match in hits], next_page=None, limit_reached=False)
+
+
 @router.post("/answers", responses=error_responses, max_body_size=4096)
 async def answer_documents(admin: Admin, payload: AnswerRequest, request: Request) -> AnswerView:
     if admin.access is None:
         raise UploadError(401, "authentication_required")
+    semantic, gemini = request.app.state.semantic, request.app.state.gemini
     try:
-        async with asyncio.timeout(ANSWER_TIMEOUT_SECONDS):
-            return await ask_answer(request.app.state.database, admin.access, payload.question)
+        async with asyncio.timeout(MODEL_ANSWER_TIMEOUT_SECONDS if gemini is not None else ANSWER_TIMEOUT_SECONDS):
+            return await ask_answer(
+                request.app.state.database, admin.access, payload.question, semantic=semantic, gemini=gemini,
+            )
     except AnswerEvidenceChanged:
         raise UploadError(409, "answer_evidence_changed") from None
     except (InvalidSelection, TimeoutError):
@@ -294,6 +331,77 @@ async def read_latest_answer(admin: Admin, request: Request) -> AnswerView:
     if admin.access is None:
         raise UploadError(401, "authentication_required")
     return await latest_answer(request.app.state.database, admin.access)
+
+
+@router.get("/answers/history", responses=error_responses)
+async def read_answer_history(admin: Admin, request: Request, before: UUID | None = None) -> AnswerHistory:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    return await list_answer_history(request.app.state.database, admin.access, before)
+
+
+@router.get("/answers/history/{answer_id}", responses=error_responses)
+async def read_historical_answer(admin: Admin, request: Request, answer_id: UUID) -> AnswerView:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    answer = await historical_answer(request.app.state.database, admin.access, answer_id)
+    if answer.result is None:
+        raise UploadError(404, "answer_not_found")
+    return answer
+
+
+@router.post("/answers/history/{answer_id}/feedback", responses=error_responses, max_body_size=4096)
+async def record_answer_feedback(
+    admin: Admin, request: Request, answer_id: UUID, payload: FeedbackRequest,
+) -> FeedbackRequest:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    saved = await save_answer_feedback(request.app.state.database, admin.access, answer_id, payload.feedback)
+    if saved is None:
+        raise UploadError(404, "answer_not_found")
+    return saved
+
+
+@router.post("/approvals", status_code=201, responses=error_responses, max_body_size=4096)
+async def create_approval(admin: Admin, request: Request, payload: ApprovalRequest) -> Approval:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    try:
+        approval = await submit_approval(request.app.state.database, admin.access, payload)
+    except ApprovalConflict:
+        raise UploadError(409, "approval_changed") from None
+    if approval is None:
+        raise UploadError(404, "document_not_found")
+    return approval
+
+
+@router.get("/approvals", responses=error_responses)
+async def read_approvals(admin: Admin, request: Request, status: ApprovalStatus = "pending") -> list[Approval]:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    return await list_approvals(request.app.state.database, admin.access, status)
+
+
+@router.get("/approvals/audit", responses=error_responses)
+async def read_approval_audit(admin: Admin, request: Request) -> list[AuditEvent]:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    return await list_audit_events(request.app.state.database, admin.access)
+
+
+@router.post("/approvals/{request_id}/decision", responses=error_responses, max_body_size=4096)
+async def resolve_approval(
+    admin: Admin, request: Request, request_id: UUID, payload: ApprovalDecision,
+) -> Approval:
+    if admin.access is None:
+        raise UploadError(401, "authentication_required")
+    try:
+        approval = await decide_approval(request.app.state.database, admin.access, request_id, payload.decision)
+    except ApprovalConflict:
+        raise UploadError(409, "approval_changed") from None
+    if approval is None:
+        raise UploadError(404, "approval_not_found")
+    return approval
 
 
 async def source_resources():

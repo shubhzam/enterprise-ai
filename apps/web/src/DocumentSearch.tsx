@@ -9,7 +9,8 @@ type SearchPage = {
   limit_reached: boolean
 }
 
-type SearchView = { query: string; page: number } & (
+type SearchMode = 'keyword' | 'semantic'
+type SearchView = { query: string; page: number; mode: SearchMode } & (
   { status: 'loading' } | { status: 'ready'; result: SearchPage } | { status: 'error'; message: string }
 )
 
@@ -43,21 +44,22 @@ export function DocumentSearch({ auth, onAccessFailure }: {
     closeSource()
   }, [closeSource])
 
-  async function search(query: string, page: number) {
+  async function search(query: string, page: number, mode: SearchMode = 'keyword') {
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
     setSourceIssue(undefined)
-    setView({ query, page, status: 'loading' })
+    const position = { query, page, mode }
+    setView({ ...position, status: 'loading' })
 
     try {
-      const response = await fetch('/api/documents/search', {
+      const response = await fetch(mode === 'semantic' ? '/api/documents/search/semantic' : '/api/documents/search', {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { ...workspaceHeaders(auth), 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, page }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(mode === 'semantic' ? 9_000 : 5_000)]),
       })
       if (controller.signal.aborted) return
       if ([401, 403, 409].includes(response.status)) {
@@ -66,15 +68,19 @@ export function DocumentSearch({ auth, onAccessFailure }: {
         return
       }
       if (response.status === 413 || response.status === 422) {
-        setView({ query, page, status: 'error', message: 'Enter a search term up to 200 characters.' })
+        setView({ ...position, status: 'error', message: 'Enter a search term up to 200 characters.' })
+        return
+      }
+      if (response.status === 503 && mode === 'semantic') {
+        setView({ ...position, status: 'error', message: 'Search by meaning is unavailable. Try keyword search.' })
         return
       }
       if (!response.ok) throw new Error('Document search failed')
       const result: SearchPage = await response.json()
-      if (!controller.signal.aborted) setView({ query, page, status: 'ready', result })
+      if (!controller.signal.aborted) setView({ ...position, status: 'ready', result })
     } catch {
       if (controller.signal.aborted) return
-      setView({ query, page, status: 'error', message: 'Search is temporarily unavailable. Try again.' })
+      setView({ ...position, status: 'error', message: 'Search is temporarily unavailable. Try again.' })
     } finally {
       if (pending.current === controller) pending.current = null
     }
@@ -100,6 +106,8 @@ export function DocumentSearch({ auth, onAccessFailure }: {
             className="min-w-36 grow rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
           <button type="submit" className={button} disabled={!query || tooLong}>Search</button>
+          <button type="button" className={button} disabled={!query || tooLong}
+            onClick={() => void search(query, 1, 'semantic')}>Search by meaning</button>
         </div>
         {tooLong && <p id="document-query-limit" className="mt-2 text-sm text-slate-700">Use 200 characters or fewer.</p>}
       </form>
@@ -139,7 +147,7 @@ export function DocumentSearch({ auth, onAccessFailure }: {
                           : 'The original PDF or cited page is unavailable.'}
                       </p>
                       {sourceIssue.reason === 'stale' && (
-                        <button type="button" className={button} onClick={() => void search(view.query, view.page)}>
+                        <button type="button" className={button} onClick={() => void search(view.query, view.page, view.mode)}>
                           Search again
                         </button>
                       )}

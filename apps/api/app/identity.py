@@ -1,5 +1,8 @@
+import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from secrets import compare_digest
@@ -12,11 +15,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.identity_store import LOGIN_TTL, SESSION_TTL, IdentityStore, Session, secret_hash
+from app.document_store import DATABASE_TIMEOUT_SECONDS
 from app.oidc import InvalidIdentity, OidcClient, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
@@ -115,6 +119,14 @@ class DocumentAccess:
     session: Session
     tenant_id: UUID
     is_admin: bool
+
+    @asynccontextmanager
+    async def transaction(self, engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+        async with asyncio.timeout(DATABASE_TIMEOUT_SECONDS), engine.begin() as connection:
+            await connection.execute(text("SET LOCAL statement_timeout = '2s'"))
+            await self.recheck(connection)
+            yield connection
+            await self.identity.check_expiry(connection, self.session)
 
     async def recheck(self, connection: AsyncConnection) -> None:
         current = await self.identity.session(connection, self.session.handle_hash)
