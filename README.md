@@ -1,13 +1,38 @@
-# Enterprise AI
+# Atlas · Enterprise AI Copilot
 
-Enterprise AI is a learning project for building an enterprise knowledge copilot.
+Atlas is a workspace-scoped knowledge copilot. Upload a PDF, ask a question, and open the exact page behind the answer. Workspace admins can also review document change requests and revisit earlier answers.
+
+## Live application screenshots
+
+Captured from the running local application with a synthetic Orion policy PDF.
+
+**Cited answer** · Atlas returns the original passage, the PDF name, and the page number.
+
+![Atlas answers the Orion access review question with a verbatim 14-day passage and a citation to page 2](docs/screenshots/cited-answer.jpg)
+
+| Original PDF page | Approval queue |
+| --- | --- |
+| ![The original Orion PDF open on page 2, showing the 14-day access review window](docs/screenshots/source-pdf.jpg) | ![The Atlas approval queue showing an approved change request for the synthetic Orion policy](docs/screenshots/approval-queue.jpg) |
+
+## Architecture
+
+![Atlas architecture showing the React and FastAPI workspace app, PDF ingestion, LangGraph answer routing, and approval and monitoring flows](docs/architecture.svg)
+
+## How it works
+
+1. **Upload and extract.** React requests a presigned URL from FastAPI and uploads the PDF to Amazon S3 or local MinIO. The API verifies the upload. A background worker extracts embedded text or runs OCR and stores the results by page in PostgreSQL.
+2. **Index and retrieve.** PostgreSQL provides keyword search. With semantic search enabled, an index worker chunks completed pages, embeds the chunks with Amazon Bedrock Titan Text Embeddings V2, and stores the vectors in a workspace-specific Pinecone namespace. Search hits are resolved back to current page text in PostgreSQL.
+3. **Answer and cite.** LangGraph routes recognized questions to deterministic retrieval and evidence checks. For other questions, the configured semantic path retrieves excerpts and Gemini selects and reviews a candidate. The API rechecks workspace access and page evidence before returning a verbatim quote with a clickable citation. It abstains when the evidence is insufficient.
+4. **Review and monitor.** PostgreSQL stores answer history, feedback, approval decisions, and audit events. Admin approval records the decision, and document changes remain a separate operation. Prometheus scrapes API metrics, and Grafana displays request rates, p95 latency, and errors.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `apps/api/` | Python backend |
-| `apps/web/` | React frontend |
+| `apps/api/` | FastAPI, LangGraph, ingestion and indexing workers, and database migrations |
+| `apps/web/` | React workspace, document search, PDF viewer, and approvals |
+| `docs/` | Architecture diagram and application screenshots |
+| `observability/` | Prometheus scrape configuration and Grafana provisioning |
 
 ## Local setup
 
@@ -70,7 +95,7 @@ npm run dev
 
 Open [Service status](http://127.0.0.1:5173/) or call the API directly on port `8000`.
 
-## Verify the scaffold
+## Run tests and check service readiness
 
 From `apps/api`, run the unit suite. With a local test database running, apply migrations and opt in to the PostgreSQL tests:
 
