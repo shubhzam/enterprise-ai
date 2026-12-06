@@ -54,7 +54,7 @@ const accessFailures = new Set([
 
 const retryLater = { stage: 'retry' as const, message: 'Upload could not be confirmed. Try again.' }
 const secondaryButton =
-  'rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
+  'app-button'
 
 export function DocumentUpload({ auth, scope, onAccessFailure, onVerified }: {
   auth: UploadAuthorization
@@ -169,9 +169,9 @@ export function DocumentUpload({ auth, scope, onAccessFailure, onVerified }: {
   const statusText = stageMessage[stage] ?? (message || (intent ? 'An upload is available to resume.' : ''))
 
   return (
-    <section aria-labelledby="upload-title" className="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+    <section aria-labelledby="upload-title" className="app-panel">
       <h2 id="upload-title" className="text-xl font-semibold">Document upload</h2>
-      <p id="upload-help" className="mt-1 text-sm text-slate-600">
+      <p id="upload-help" className="mt-1 text-sm app-muted">
         Choose a PDF up to 10 MiB. Use a synthetic document in local development.
       </p>
       <form onSubmit={submit} className="mt-5 space-y-4">
@@ -184,13 +184,13 @@ export function DocumentUpload({ auth, scope, onAccessFailure, onVerified }: {
           aria-describedby="upload-help"
           disabled={busy || stage === 'verified'}
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-          className="block w-full text-sm text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-4 file:py-2 file:font-medium file:text-slate-900 disabled:opacity-60"
+          className="app-file w-full text-sm app-muted disabled:opacity-60"
         />
         <div className="flex flex-wrap gap-2">
           <button
             type="submit"
             disabled={!file || busy || stage === 'expired' || stage === 'restart' || stage === 'verified'}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50"
+            className="app-button app-primary"
           >
             {intent ? 'Retry upload' : 'Upload PDF'}
           </button>
@@ -210,7 +210,7 @@ export function DocumentUpload({ auth, scope, onAccessFailure, onVerified }: {
             </button>
           )}
         </div>
-        <p role="status" aria-label="Upload status" className={`min-h-5 text-sm ${stage === 'verified' ? 'font-semibold text-emerald-700' : 'text-slate-700'}`}>
+        <p role="status" aria-label="Upload status" className={`min-h-5 text-sm ${stage === 'verified' ? 'font-semibold text-emerald-400' : 'app-muted'}`}>
           {statusText}
         </p>
       </form>

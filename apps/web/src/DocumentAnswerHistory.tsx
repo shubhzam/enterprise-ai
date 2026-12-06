@@ -58,7 +58,7 @@ export function DocumentAnswerHistory({ contextVersion, revision, onOpen, onAcce
   const needsRefresh = loadedRevision !== revision
 
   return (
-    <details className="mt-4 border-t border-slate-200 pt-3" onToggle={event => {
+    <details className="mt-4 border-t app-divider pt-3" onToggle={event => {
       setExpanded(event.currentTarget.open)
       if (event.currentTarget.open) void load()
     }}>
@@ -68,7 +68,7 @@ export function DocumentAnswerHistory({ contextVersion, revision, onOpen, onAcce
           {loading && <p role="status">Loading answer history…</p>}
           {error && <p role="status">Could not load answer history.</p>}
           {(error || needsRefresh) && (
-            <button type="button" className="mt-2 underline" disabled={loading}
+            <button type="button" className="app-link mt-2 hover:underline" disabled={loading}
               onClick={() => void load()}>Refresh history</button>
           )}
           {page?.items.length === 0 && <p>No saved answers yet.</p>}
@@ -76,10 +76,10 @@ export function DocumentAnswerHistory({ contextVersion, revision, onOpen, onAcce
             <ul aria-label="Saved questions" className="mt-2 space-y-2">
               {page.items.map(item => (
                 <li key={item.id} className="flex flex-wrap items-baseline gap-x-2">
-                  <button type="button" className="text-start underline wrap-anywhere" onClick={() => onOpen(item.id)}>
+                  <button type="button" className="app-link text-start wrap-anywhere hover:underline" onClick={() => onOpen(item.id)}>
                     {item.question}
                   </button>
-                  <time className="text-xs text-slate-600" dateTime={item.updated_at}>
+                  <time className="text-xs app-muted" dateTime={item.updated_at}>
                     {new Date(item.updated_at).toLocaleString()}
                   </time>
                 </li>
@@ -87,7 +87,7 @@ export function DocumentAnswerHistory({ contextVersion, revision, onOpen, onAcce
             </ul>
           )}
           {page?.next_cursor && !needsRefresh && (
-            <button type="button" className="mt-3 underline" disabled={loading} onClick={() => {
+            <button type="button" className="app-link mt-3 hover:underline" disabled={loading} onClick={() => {
               if (page.next_cursor) void load(page.next_cursor)
             }}>Load older answers</button>
           )}

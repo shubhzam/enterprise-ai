@@ -14,7 +14,7 @@ type Approval = {
 }
 const actions = { delete_document: 'Delete document', modify_policy: 'Modify policy' }
 const endpoint = '/api/documents/approvals'
-const control = 'rounded border border-slate-300 px-2 py-1 disabled:opacity-50'
+const control = 'app-button'
 
 export function DocumentApprovals({ auth, scope, onAccessFailure }: {
   auth: UploadAuthorization
@@ -106,17 +106,17 @@ export function DocumentApprovals({ auth, scope, onAccessFailure }: {
   }
 
   return (
-    <section aria-labelledby="approvals-title" className="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+    <section id="approvals" aria-labelledby="approvals-title" className="app-panel">
       <h2 id="approvals-title" className="text-xl font-semibold">Approvals</h2>
       <details className="mt-3" onToggle={event => setExpanded(event.currentTarget.open)}>
         <summary className="w-fit cursor-pointer text-sm font-medium">Review document changes</summary>
-        <p className="mt-2 text-sm text-slate-600">Approval records a decision. Apply document changes separately.</p>
+        <p className="mt-2 text-sm app-muted">Approval records a decision. Apply document changes separately.</p>
         <form className="mt-3 grid max-w-md gap-2 text-sm" onSubmit={event => {
           event.preventDefault()
           if (!busy && documentId && reason.trim()) void submit()
         }}>
           <label className="grid gap-1">Document
-            <select className={control} value={documentId} onChange={event => setDocumentId(event.target.value)}>
+            <select className="app-field" value={documentId} onChange={event => setDocumentId(event.target.value)}>
               <option value="">Choose a verified PDF</option>
               {docs.currentData?.items.map(doc => (
                 <option key={doc.document_id} value={doc.document_id}>{doc.filename}</option>
@@ -124,29 +124,29 @@ export function DocumentApprovals({ auth, scope, onAccessFailure }: {
             </select>
           </label>
           {docs.currentData?.next_cursor && (
-            <button type="button" className="w-fit underline" onClick={() => {
+            <button type="button" className="app-link w-fit hover:underline" onClick={() => {
               setDocumentId('')
               setCursor(docs.currentData?.next_cursor ?? undefined)
             }}>Find older PDFs</button>
           )}
-          {cursor && <button type="button" className="w-fit underline" onClick={() => {
+          {cursor && <button type="button" className="app-link w-fit hover:underline" onClick={() => {
             setDocumentId('')
             setCursor(undefined)
           }}>Show newest PDFs</button>}
           <label className="grid gap-1">Requested action
-            <select className={control} value={action} onChange={event => setAction(event.target.value as Action)}>
+            <select className="app-field" value={action} onChange={event => setAction(event.target.value as Action)}>
               {Object.entries(actions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
           <label className="grid gap-1">Reason
-            <textarea className={control} value={reason} maxLength={500} rows={2}
+            <textarea className="app-field" value={reason} maxLength={500} rows={2}
               onChange={event => setReason(event.target.value)} />
           </label>
-          <button className={`${control} w-fit`} disabled={busy || !documentId || !reason.trim()}>Request approval</button>
+          <button className="app-button app-primary w-fit" disabled={busy || !documentId || !reason.trim()}>Request approval</button>
         </form>
-        <div className="mt-4 flex items-end gap-2 text-sm">
+        <div className="mt-4 flex flex-wrap items-end gap-2 text-sm">
           <label className="grid gap-1">Queue status
-            <select className={control} value={status} disabled={busy} onChange={event => {
+            <select className="app-field" value={status} disabled={busy} onChange={event => {
               setItems(null)
               setStatus(event.target.value as ApprovalStatus)
             }}>
@@ -159,7 +159,7 @@ export function DocumentApprovals({ auth, scope, onAccessFailure }: {
         </div>
         {message && <p className="mt-2 text-sm" role="status">{message}</p>}
         {items?.length === 0 && <p className="mt-2 text-sm">No {status} requests.</p>}
-        <ul className="mt-2 divide-y divide-slate-200">
+        <ul className="mt-2 app-list">
           {items?.map(item => (
             <li key={item.id} className="space-y-1 py-2 text-sm">
               <p className="font-medium">{actions[item.action]} · {

@@ -12,7 +12,7 @@ export type Citation = {
 export type CitationIssue = 'stale' | 'missing'
 
 const controls =
-  'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
+  'app-button'
 const maximumCanvasEdge = 1800
 
 export function PdfSourceViewer({
@@ -127,7 +127,7 @@ export function PdfSourceViewer({
         const canvas = window.document.createElement('canvas')
         canvas.width = Math.max(1, Math.ceil(viewport.width))
         canvas.height = Math.max(1, Math.ceil(viewport.height))
-        canvas.className = 'mx-auto block h-auto max-w-full border border-slate-200 bg-white'
+        canvas.className = 'mx-auto block h-auto max-w-full rounded-sm bg-white'
         canvas.setAttribute('role', 'img')
         canvas.setAttribute('aria-label', `Original PDF page ${page}`)
         renderTask = sourcePage.render({ canvas, viewport })
@@ -162,17 +162,17 @@ export function PdfSourceViewer({
         event.preventDefault()
         onClose()
       }}
-      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-4xl overflow-auto rounded-xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl backdrop:bg-slate-950/50 sm:p-6"
+      className="app-panel fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-4xl overflow-auto text-inherit shadow-xl backdrop:bg-black/75"
     >
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 id={titleId} className="text-lg font-semibold wrap-anywhere">{hit.filename}</h3>
-          <p className="text-sm text-slate-600">Page {page}{pdf ? ` of ${pdf.numPages}` : ''}</p>
+          <p className="text-sm app-muted">Page {page}{pdf ? ` of ${pdf.numPages}` : ''}</p>
         </div>
         <button type="button" className={controls} onClick={onClose}>{returnLabel}</button>
       </header>
       {pdf && (
-        <nav aria-label="PDF pages" className="mt-3 flex gap-2">
+        <nav aria-label="PDF pages" className="mt-3 flex flex-wrap gap-2">
           <button type="button" className={controls} disabled={page <= 1} onClick={() => navigate(page - 1)}>
             Previous PDF page
           </button>
@@ -181,7 +181,7 @@ export function PdfSourceViewer({
           </button>
         </nav>
       )}
-      <div role="status" className="mt-3 text-sm text-slate-700">
+      <div role="status" className="mt-3 text-sm app-muted">
         {loadError || (pageError === page ? 'Could not render this PDF page.' : '')}
         {!loadError && pageError !== page && renderedPage !== page && 'Loading PDF page…'}
       </div>

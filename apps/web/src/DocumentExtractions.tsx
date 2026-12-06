@@ -8,7 +8,7 @@ const statusLabel: Record<ExtractionStatus, string> = {
 }
 
 const statusClass: Record<ExtractionStatus, string> = {
-  queued: 'text-slate-600', running: 'text-blue-700', complete: 'text-emerald-700', failed: 'text-red-700',
+  queued: 'app-muted', running: 'text-sky-300', complete: 'text-emerald-400', failed: 'text-rose-300',
 }
 
 const failureMessage: Record<string, string> = {
@@ -22,7 +22,7 @@ const failureMessage: Record<string, string> = {
 }
 
 const button =
-  'rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900'
+  'app-button'
 
 export function DocumentExtractions({ scope, auth, onAccessFailure }: {
   scope: UploadScope
@@ -66,17 +66,17 @@ export function DocumentExtractions({ scope, auth, onAccessFailure }: {
   }
 
   return (
-    <section aria-labelledby="extraction-title" className="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+    <section aria-labelledby="extraction-title" className="app-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="extraction-title" className="text-xl font-semibold">Text extraction</h2>
         <button type="button" className={button} onClick={() => void refetch()}>Refresh statuses</button>
       </div>
-      {error && <p role="status" className="mt-3 text-sm text-slate-600">Extraction statuses could not be refreshed.</p>}
-      {feedback && <p role="status" className="mt-3 text-sm text-slate-600">{feedback}</p>}
-      {!error && !page && <p role="status" className="mt-3 text-sm text-slate-600">Loading extraction statuses…</p>}
-      {page?.items.length === 0 && <p className="mt-3 text-sm text-slate-600">No verified PDFs in this workspace.</p>}
+      {error && <p role="status" className="mt-3 text-sm app-muted">Extraction statuses could not be refreshed.</p>}
+      {feedback && <p role="status" className="mt-3 text-sm app-muted">{feedback}</p>}
+      {!error && !page && <p role="status" className="mt-3 text-sm app-muted">Loading extraction statuses…</p>}
+      {page?.items.length === 0 && <p className="mt-3 text-sm app-muted">No verified PDFs in this workspace.</p>}
       {page && page.items.length > 0 && (
-        <ul aria-label="Document extraction statuses" aria-live="polite" className="mt-3 divide-y divide-slate-200">
+        <ul aria-label="Document extraction statuses" aria-live="polite" className="mt-3 app-list">
           {page.items.map((item) => {
             const action = item.extraction_status === 'failed'
               ? 'Retry extraction'
@@ -85,15 +85,15 @@ export function DocumentExtractions({ scope, auth, onAccessFailure }: {
             return (
               <li key={item.document_id} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3">
                 <div className="min-w-0 grow">
-                  <p className="font-medium wrap-anywhere text-slate-900">{item.filename}</p>
+                  <p className="font-medium wrap-anywhere text-inherit">{item.filename}</p>
                   {item.extraction_status === 'complete' && (
-                    <p className="text-sm text-slate-600">
+                    <p className="text-sm app-muted">
                       {item.text_page_count === 0 && 'No text found · '}
                       {item.page_count} {item.page_count === 1 ? 'page' : 'pages'}
                     </p>
                   )}
                   {item.extraction_status === 'failed' && (
-                    <p className="text-sm text-slate-600">
+                    <p className="text-sm app-muted">
                       {failureMessage[item.error_code ?? ''] ?? 'Text extraction could not be completed.'}
                     </p>
                   )}

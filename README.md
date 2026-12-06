@@ -1,35 +1,34 @@
 # Enterprise AI
 
-## Start with Docker
+![Enterprise AI in dark mode showing a saved answer and its PDF citation](docs/screenshots/cited-answer.jpg)
 
-Install Docker with Compose v2. From the repository root, create a local config if you don't have one and set a local `POSTGRES_PASSWORD` in `.env`.
+<details>
+<summary>View the cited PDF page</summary>
+
+![Page 2 of the original PDF open in the Enterprise AI viewer](docs/screenshots/source-pdf.jpg)
+
+</details>
+
+## Run locally
+
+Install Docker Compose v2, [uv](https://docs.astral.sh/uv/), and Node.js 24. From the repository root, copy the example config if needed.
 
 ```sh
 test -f .env || cp .env.example .env
-docker compose up --build -d
 ```
 
-Once [the app](http://127.0.0.1:5173/) shows **Database · Ready**, apply the database migrations.
+Set a local `POSTGRES_PASSWORD` in `.env`. If port 5432 is busy, also set `POSTGRES_PORT=55432`.
+
+**Terminal 1**
 
 ```sh
-docker compose exec -T api .venv/bin/alembic upgrade head
-```
-
-If port 5432 is occupied, set `POSTGRES_PORT=55432` in `.env` before starting.
-
-## Start the local sign-in and upload demo
-
-Install `uv` and Node.js 24. From the repository root, stop the Compose API and web services if running, then start PostgreSQL.
-
-```sh
-docker compose stop api web
-docker compose up -d db
+docker compose up -d --wait db
 cd apps/api
 uv run --locked --env-file ../../.env alembic upgrade head
 uv run --locked --env-file ../../.env python -m dev_upload
 ```
 
-In a second terminal, from the repository root:
+**Terminal 2** · From the repository root
 
 ```sh
 cd apps/web
@@ -37,4 +36,4 @@ npm ci
 npm run dev
 ```
 
-Open [the app](http://127.0.0.1:5173/), choose **Sign in**, then select **Alex** and the **Acme** workspace.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173), choose **Sign in**, and select **Alex → Acme** to try the local sign-in and upload demo.

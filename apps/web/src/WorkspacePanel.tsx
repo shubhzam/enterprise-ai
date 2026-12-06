@@ -8,11 +8,6 @@ import { DocumentUpload } from './DocumentUpload'
 import { endSession, IdentityApiError, readSession, selectWorkspace, type SessionView } from './identityClient'
 import { clearActorIntents } from './uploadClient'
 
-const button =
-  'rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
-const panel =
-  'mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6'
-
 function loginMessage() {
   const result = new URL(window.location.href).searchParams.get('signin')
   if (result === 'access_unavailable') return 'This account has no access to Enterprise AI.'
@@ -105,84 +100,105 @@ export function WorkspacePanel() {
   const sessionKey = session ? `${session.actor_id}/${session.context_version}` : ''
 
   return (
-    <>
-      <section aria-labelledby="workspace-title" className={panel}>
-        <h2 id="workspace-title" className="text-xl font-semibold">Workspace</h2>
-        {check === 'checking' && <p className="mt-3 text-sm text-slate-600" role="status">Checking sign-in…</p>}
-        {check === 'unavailable' && (
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <p className="text-sm text-slate-600" role="status">Workspace access could not be confirmed.</p>
-            <button type="button" onClick={() => void refresh()} className={button}>Check again</button>
-          </div>
+    <div className="grid items-start gap-6 lg:grid-cols-[230px_minmax(0,1fr)]">
+      <aside className="grid gap-3 lg:sticky lg:top-6">
+        <section aria-labelledby="workspace-title" className="app-panel">
+          <h2 id="workspace-title" className="text-xl font-semibold">Workspace</h2>
+          {check === 'checking' && <p className="mt-3 text-sm app-muted" role="status">Checking sign-in…</p>}
+          {check === 'unavailable' && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <p className="text-sm app-muted" role="status">Workspace access could not be confirmed.</p>
+              <button type="button" onClick={() => void refresh()} className="app-button">Check again</button>
+            </div>
+          )}
+          {session === null && checked && (
+            <form action="/api/auth/login" method="post" className="mt-3">
+              <button type="submit" className="app-button app-primary">Sign in</button>
+            </form>
+          )}
+          {session && (
+            <div className="mt-4 grid gap-3">
+              {session.workspaces.length ? (
+                <label className="flex flex-col gap-1 text-sm font-medium">
+                  Active workspace
+                  <select
+                    className="app-field w-full"
+                    value={workspace?.id ?? ''}
+                    disabled={updating || !checked}
+                    onChange={(event) => {
+                      const target = event.target.value
+                      void change((signal) => selectWorkspace(session, target, signal), 'Could not change workspace.')
+                    }}
+                  >
+                    <option value="" disabled>Choose a workspace</option>
+                    {session.workspaces.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} · {item.role === 'admin' ? 'Admin' : 'Member'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : <p className="text-sm app-muted">You have no active workspace memberships.</p>}
+              <button
+                type="button"
+                className="app-button w-fit"
+                disabled={updating}
+                onClick={() => void change(async (signal) => {
+                  await endSession(session, signal)
+                  clearActorIntents(session.actor_id)
+                  return null
+                }, 'Could not sign out. Try again.')}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+          {workspace?.role === 'member' && (
+            <p className="mt-3 text-sm app-muted">Workspace admins can upload documents.</p>
+          )}
+          {message && <p className="mt-3 text-sm app-muted" role="status">{message}</p>}
+        </section>
+        {checked && !updating && workspace?.role === 'admin' && (
+          <nav aria-label="Workspace tools" className="grid grid-cols-2 gap-1 text-sm lg:grid-cols-1">
+            <a className="app-nav-link" href="#answers">Ask documents</a>
+            <a className="app-nav-link" href="#search">Search documents</a>
+            <a className="app-nav-link" href="#documents">Manage PDFs</a>
+            <a className="app-nav-link" href="#approvals">Approvals</a>
+          </nav>
         )}
-        {session === null && checked && (
-          <form action="/api/auth/login" method="post" className="mt-3">
-            <button type="submit" className={button}>Sign in</button>
-          </form>
+      </aside>
+      <div className="grid min-w-0 gap-5">
+        <header className="pb-1">
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Document workspace</h1>
+          <p className="app-muted mt-2 text-sm">Ask questions and open the original PDF behind each citation.</p>
+        </header>
+        {checked && !updating && session && scope && workspace?.role === 'admin' && (
+          <>
+            <DocumentAnswers key={`answers/${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
+            <DocumentSearch key={`${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
+            <div id="documents" className="grid items-start gap-5 xl:grid-cols-2">
+              <DocumentUpload
+                key={sessionKey}
+                auth={session}
+                scope={scope}
+                onAccessFailure={onAccessFailure}
+                onVerified={setLastVerified}
+              />
+              <DocumentExtractions
+                key={`${sessionKey}/${lastVerified}`}
+                scope={scope}
+                auth={session}
+                onAccessFailure={onAccessFailure}
+              />
+            </div>
+            <DocumentApprovals key={`approvals/${sessionKey}/${workspace.id}`}
+              auth={session} scope={scope} onAccessFailure={onAccessFailure} />
+          </>
         )}
-        {session && (
-          <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
-            {session.workspaces.length ? (
-              <label className="flex flex-col gap-1 text-sm font-medium">
-                Active workspace
-                <select
-                  className="min-w-52 rounded-lg border border-slate-300 bg-white px-3 py-2"
-                  value={workspace?.id ?? ''}
-                  disabled={updating || !checked}
-                  onChange={(event) => {
-                    const target = event.target.value
-                    void change((signal) => selectWorkspace(session, target, signal), 'Could not change workspace.')
-                  }}
-                >
-                  <option value="" disabled>Choose a workspace</option>
-                  {session.workspaces.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name} · {item.role === 'admin' ? 'Admin' : 'Member'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : <p className="text-sm text-slate-600">You have no active workspace memberships.</p>}
-            <button
-              type="button"
-              className={button}
-              disabled={updating}
-              onClick={() => void change(async (signal) => {
-                await endSession(session, signal)
-                clearActorIntents(session.actor_id)
-                return null
-              }, 'Could not sign out. Try again.')}
-            >
-              Sign out
-            </button>
-          </div>
+        {checked && session === null && (
+          <p className="app-panel app-muted text-sm">Sign in to search and manage your workspace PDFs.</p>
         )}
-        {workspace?.role === 'member' && (
-          <p className="mt-3 text-sm text-slate-600">Workspace admins can upload documents.</p>
-        )}
-        {message && <p className="mt-3 text-sm text-slate-700" role="status">{message}</p>}
-      </section>
-      {checked && !updating && session && scope && workspace?.role === 'admin' && (
-        <>
-          <DocumentUpload
-            key={sessionKey}
-            auth={session}
-            scope={scope}
-            onAccessFailure={onAccessFailure}
-            onVerified={setLastVerified}
-          />
-          <DocumentExtractions
-            key={`${sessionKey}/${lastVerified}`}
-            scope={scope}
-            auth={session}
-            onAccessFailure={onAccessFailure}
-          />
-          <DocumentSearch key={`${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
-          <DocumentAnswers key={`answers/${sessionKey}/${workspace.id}`} auth={session} onAccessFailure={onAccessFailure} />
-          <DocumentApprovals key={`approvals/${sessionKey}/${workspace.id}`}
-            auth={session} scope={scope} onAccessFailure={onAccessFailure} />
-        </>
-      )}
-    </>
+      </div>
+    </div>
   )
 }

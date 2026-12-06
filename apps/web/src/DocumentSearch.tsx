@@ -16,7 +16,7 @@ type SearchView = { query: string; page: number; mode: SearchMode } & (
 
 const queryLimit = 200
 const button =
-  'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
+  'app-button'
 
 export function DocumentSearch({ auth, onAccessFailure }: {
   auth: UploadAuthorization
@@ -87,7 +87,7 @@ export function DocumentSearch({ auth, onAccessFailure }: {
   }
 
   return (
-    <section aria-labelledby="search-title" className="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+    <section id="search" aria-labelledby="search-title" className="app-panel">
       <h2 id="search-title" className="text-xl font-semibold">Search documents</h2>
       <form className="mt-3" onSubmit={(event) => {
         event.preventDefault()
@@ -98,24 +98,25 @@ export function DocumentSearch({ auth, onAccessFailure }: {
           <input
             id="document-query"
             type="search"
+            placeholder="Search your workspace PDFs"
             autoComplete="off"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             aria-invalid={tooLong || undefined}
             aria-describedby={tooLong ? 'document-query-limit' : undefined}
-            className="min-w-36 grow rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            className="app-field min-w-44 grow"
           />
           <button type="submit" className={button} disabled={!query || tooLong}>Search</button>
           <button type="button" className={button} disabled={!query || tooLong}
             onClick={() => void search(query, 1, 'semantic')}>Search by meaning</button>
         </div>
-        {tooLong && <p id="document-query-limit" className="mt-2 text-sm text-slate-700">Use 200 characters or fewer.</p>}
+        {tooLong && <p id="document-query-limit" className="mt-2 text-sm app-muted">Use 200 characters or fewer.</p>}
       </form>
       <div aria-live="polite" aria-atomic="true">
-        {view?.status === 'loading' && <p className="mt-3 text-sm text-slate-600">Searching documents…</p>}
-        {view?.status === 'error' && <p className="mt-3 text-sm text-slate-700">{view.message}</p>}
+        {view?.status === 'loading' && <p className="mt-3 text-sm app-muted">Searching documents…</p>}
+        {view?.status === 'error' && <p className="mt-3 text-sm app-muted">{view.message}</p>}
         {view?.status === 'ready' && (
-          <p className="mt-3 text-sm text-slate-600">
+          <p className="mt-3 text-sm app-muted">
             {view.result.items.length
               ? `${view.result.items.length} matching ${view.result.items.length === 1 ? 'page' : 'pages'}`
               : 'No matching pages.'}
@@ -125,14 +126,14 @@ export function DocumentSearch({ auth, onAccessFailure }: {
       {view?.status === 'ready' && (
         <>
           {view.result.items.length > 0 && (
-            <ul aria-label="Matching PDF pages" className="mt-2 divide-y divide-slate-200">
+            <ul aria-label="Matching PDF pages" className="mt-2 app-list">
               {view.result.items.map((hit) => (
                 <li key={`${hit.document_id}/${hit.page_number}`} className="py-3">
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <p className="font-medium wrap-anywhere text-slate-900">{hit.filename}</p>
-                    <p className="text-sm text-slate-600">Page {hit.page_number}</p>
+                    <p className="font-medium wrap-anywhere text-inherit">{hit.filename}</p>
+                    <p className="text-sm app-muted">Page {hit.page_number}</p>
                   </div>
-                  <p className="mt-1 text-sm wrap-anywhere text-slate-700">{hit.snippet}</p>
+                  <p className="mt-1 text-sm wrap-anywhere app-muted">{hit.snippet}</p>
                   <button type="button" className={`${button} mt-2`} onClick={(event) => {
                     setSourceIssue(undefined)
                     setOpened({ hit, trigger: event.currentTarget })
@@ -140,7 +141,7 @@ export function DocumentSearch({ auth, onAccessFailure }: {
                     Open page {hit.page_number}
                   </button>
                   {sourceIssue?.hit === hit && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm app-muted">
                       <p role="status">
                         {sourceIssue.reason === 'stale'
                           ? 'This search result is out of date.'
@@ -157,7 +158,7 @@ export function DocumentSearch({ auth, onAccessFailure }: {
               ))}
             </ul>
           )}
-          {view.result.limit_reached && <p className="mt-2 text-sm text-slate-600">Refine your search to see more matches.</p>}
+          {view.result.limit_reached && <p className="mt-2 text-sm app-muted">Refine your search to see more matches.</p>}
           {(view.page > 1 || nextPage !== null) && (
             <nav aria-label="Search result pages" className="mt-3 flex flex-wrap gap-2">
               {view.page > 1 && (

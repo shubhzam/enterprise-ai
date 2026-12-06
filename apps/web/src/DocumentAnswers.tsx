@@ -14,7 +14,7 @@ type Answer = {
 
 const questionLimit = 400
 const button =
-  'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50'
+  'app-button'
 
 export function DocumentAnswers({ auth, onAccessFailure }: {
   auth: UploadAuthorization
@@ -175,17 +175,18 @@ export function DocumentAnswers({ auth, onAccessFailure }: {
   }, [closeSource, load])
 
   return (
-    <section aria-labelledby="answers-title" className="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+    <section id="answers" aria-labelledby="answers-title" className="app-panel">
       <h2 id="answers-title" className="text-xl font-semibold">Ask documents</h2>
       <form className="mt-3" onSubmit={(event) => {
         event.preventDefault()
         if (question && !tooLong && !activity) void load(question)
       }}>
         <label htmlFor="answer-question" className="text-sm font-medium">Question</label>
-        <div className="mt-1 flex flex-wrap items-start gap-2">
+        <div className="mt-2 grid items-start gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
           <textarea
             id="answer-question"
             rows={2}
+            placeholder="What would you like to know?"
             autoComplete="off"
             value={draft}
             onChange={(event) => {
@@ -194,19 +195,19 @@ export function DocumentAnswers({ auth, onAccessFailure }: {
             }}
             aria-invalid={tooLong || undefined}
             aria-describedby={tooLong ? 'answer-question-limit' : undefined}
-            className="min-w-40 grow rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            className="app-field w-full resize-y"
           />
-          <button type="submit" className={button} disabled={!question || tooLong || activity !== null}>Ask</button>
+          <button type="submit" className="app-button app-primary" disabled={!question || tooLong || activity !== null}>Ask</button>
         </div>
-        {tooLong && <p id="answer-question-limit" className="mt-2 text-sm text-slate-700">Use 400 characters or fewer.</p>}
+        {tooLong && <p id="answer-question-limit" className="mt-2 text-sm app-muted">Use 400 characters or fewer.</p>}
       </form>
-      <div role="status" className="text-sm text-slate-700">
+      <div role="status" className="text-sm app-muted">
         {activity === 'asking' && <p className="mt-3">Looking for an answer…</p>}
         {activity === 'restoring' && !answer && <p className="mt-3">Loading the saved answer…</p>}
         {message && <p className="mt-3">{message}</p>}
       </div>
       {answer && (
-        <div aria-live="polite" className="mt-4 border-t border-slate-200 pt-4">
+        <div aria-live="polite" className="mt-4 border-t app-divider pt-4">
           {viewedHistory.current && (
             <button type="button" className={button} disabled={activity !== null}
               onClick={() => void load(undefined, undefined, true)}>Back to latest answer</button>
@@ -219,12 +220,12 @@ export function DocumentAnswers({ auth, onAccessFailure }: {
           {answer.status === 'answered' && (
             <ul aria-label="Answer" className="space-y-3">
               {answer.passages.map(({ text, citation }) => (
-                <li key={`${citation.document_id}/${citation.page_number}`}>
-                  <blockquote className="whitespace-pre-line wrap-anywhere">{text}</blockquote>
+                <li key={`${citation.document_id}/${citation.page_number}`} className="app-answer">
+                  <blockquote className="whitespace-pre-line wrap-anywhere leading-relaxed">{text}</blockquote>
                   <button
                     type="button"
                     disabled={activity === 'asking'}
-                    className={`${button} mt-2 text-start wrap-anywhere`}
+                    className="app-button app-citation mt-3 text-start wrap-anywhere"
                     onClick={(event) => {
                       setMessage('')
                       setOpened({ citation, trigger: event.currentTarget })
