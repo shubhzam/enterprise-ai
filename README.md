@@ -1,11 +1,13 @@
 # Enterprise AI
 
-![Enterprise AI in dark mode showing a saved answer and its PDF citation](docs/screenshots/cited-answer.jpg)
+![Enterprise AI showing a saved answer and its PDF citation](docs/screenshots/cited-answer.jpg#gh-light-mode-only)
+![Enterprise AI showing a saved answer and its PDF citation](docs/screenshots/cited-answer-dark.jpg#gh-dark-mode-only)
 
 <details>
 <summary>View the cited PDF page</summary>
 
-![Page 2 of the original PDF open in the Enterprise AI viewer](docs/screenshots/source-pdf.jpg)
+![Page 2 of the original PDF open in the Enterprise AI viewer](docs/screenshots/source-pdf.jpg#gh-light-mode-only)
+![Page 2 of the original PDF open in the Enterprise AI viewer](docs/screenshots/source-pdf-dark.jpg#gh-dark-mode-only)
 
 </details>
 

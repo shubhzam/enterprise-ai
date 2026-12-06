@@ -1,32 +1,55 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --app-bg: #0d1117;
-  --app-surface: #151b23;
-  --app-raised: #1c2430;
-  --app-line: #303b49;
-  --app-soft-line: #26303e;
-  --app-text: #e6edf3;
-  --app-muted: #a5b2c1;
-  --app-link: #79b8ff;
-  --app-focus: #79b8ff;
-  --app-success: #70d89a;
+  color-scheme: light;
+  --app-bg: #ffffff;
+  --app-surface: #ffffff;
+  --app-raised: #f6f8fa;
+  --app-line: #c7cdd5;
+  --app-soft-line: #d8dee4;
+  --app-text: #1f2328;
+  --app-muted: #59636e;
+  --app-hover: #eaeef2;
+  --app-accent: #a40e26;
+  --app-accent-hover: #87091e;
+  --app-accent-ink: #ffffff;
+  --app-accent-soft: #fff1f2;
+  --app-accent-line: #edafb8;
+  --app-shadow: #1f23280d;
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--app-text);
   background: var(--app-bg);
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --app-bg: #0d1117;
+    --app-surface: #151b23;
+    --app-raised: #212830;
+    --app-line: #3d4652;
+    --app-soft-line: #30363d;
+    --app-text: #f0f3f6;
+    --app-muted: #a3acb8;
+    --app-hover: #2b343f;
+    --app-accent: #ff9bab;
+    --app-accent-hover: #ffc0ca;
+    --app-accent-ink: #380b14;
+    --app-accent-soft: #2b1820;
+    --app-accent-line: #713d49;
+    --app-shadow: #01040928;
+  }
+}
+
 @layer components {
   .app-header {
     border-bottom: 1px solid var(--app-soft-line);
-    background: #10161e;
+    background: var(--app-surface);
   }
 
   .app-brand {
-    background: #162d47;
-    border: 1px solid #2a5076;
-    color: #a6d2ff;
+    background: var(--app-accent);
+    color: var(--app-accent-ink);
     letter-spacing: -.065em;
   }
 
@@ -36,7 +59,7 @@
     border: 1px solid var(--app-soft-line);
     border-radius: 1rem;
     background: var(--app-surface);
-    box-shadow: 0 10px 28px #01040928;
+    box-shadow: 0 6px 24px var(--app-shadow);
   }
 
   .app-panel[id], #documents {
@@ -61,14 +84,18 @@
   }
 
   .app-button:hover:not(:disabled) {
-    background: #263345;
-    border-color: #46586f;
+    background: var(--app-hover);
   }
 
   .app-button[aria-pressed="true"], .app-citation {
-    color: #a9d3ff;
-    background: #14273d;
-    border-color: #294a6c;
+    color: var(--app-accent);
+    background: var(--app-accent-soft);
+    border-color: var(--app-accent-line);
+  }
+
+  .app-button[aria-pressed="true"]:hover:not(:disabled), .app-citation:hover:not(:disabled) {
+    background: var(--app-accent-soft);
+    border-color: var(--app-accent);
   }
 
   .app-button:disabled {
@@ -77,14 +104,14 @@
   }
 
   .app-primary {
-    background: #a9d3ff;
-    color: #091a2d;
-    border-color: #a9d3ff;
+    background: var(--app-accent);
+    color: var(--app-accent-ink);
+    border-color: var(--app-accent);
   }
 
   .app-primary:hover:not(:disabled) {
-    background: #d1e7ff;
-    border-color: #d1e7ff;
+    background: var(--app-accent-hover);
+    border-color: var(--app-accent-hover);
   }
 
   .app-field {
@@ -97,10 +124,10 @@
     font-size: .875rem;
   }
 
-  .app-field::placeholder { color: #8190a2; }
+  .app-field::placeholder { color: var(--app-muted); }
   .app-field:disabled { opacity: .55; }
 
-  .app-field[aria-invalid="true"] { border-color: #ff938c; }
+  .app-field[aria-invalid="true"] { border-color: var(--app-accent); }
 
   .app-file::file-selector-button {
     margin-right: .65rem;
@@ -123,18 +150,17 @@
   .app-nav-link:hover { background: var(--app-raised); color: var(--app-text); }
 
   .app-answer {
-    border: 1px solid #2b4764;
+    border: 1px solid var(--app-accent-line);
     border-radius: .8rem;
     padding: 1rem;
-    background: #101d2c;
+    background: var(--app-accent-soft);
   }
 
-  .app-answer blockquote { color: #edf5ff; }
-  .app-link { color: var(--app-link); }
-  .app-link:hover { color: #c5e1ff; }
+  .app-link { color: var(--app-accent); }
+  .app-link:hover { color: var(--app-accent-hover); }
 }
 
 :where(a, button, input, textarea, select, summary):focus-visible {
-  outline: 2px solid var(--app-focus);
+  outline: 2px solid var(--app-accent);
   outline-offset: 3px;
 }
