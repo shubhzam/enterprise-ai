@@ -31,8 +31,7 @@
 <text x="424" y="180" class="detail">Upload, search, answer, and review routes</text>
 <rect x="812" y="116" width="274" height="81" rx="12" fill="#ecf5ff" stroke="#adc8e8"/>
 <text x="826" y="141" class="title">OIDC identity provider</text>
-<text x="826" y="163" class="detail">User sign-in</text>
-<text x="826" y="180" class="detail">OIDC authorization and identity</text>
+<text x="826" y="163" class="detail">User sign-in and verified identity</text>
 <rect x="32" y="256" width="332" height="620" rx="18" fill="#edf8f6" stroke="#afcec6"/>
 <text x="49" y="288" class="lane">PDF ingestion</text>
 <rect x="394" y="256" width="332" height="620" rx="18" fill="#edf3fd" stroke="#b4c8e7"/>
@@ -61,7 +60,8 @@
 <text x="63" y="732" class="title">Bedrock Titan Embeddings V2</text>
 <text x="63" y="754" class="detail">Embed excerpts</text>
 <rect x="49" y="807" width="298" height="50" rx="12" fill="#fff" stroke="#c1d0de"/>
-<text x="63" y="832" class="title">Pinecone workspace namespace</text>
+<text x="63" y="829" class="title">Pinecone</text>
+<text x="63" y="848" class="detail">Separate namespace per workspace</text>
 <path d="M 560 377 V 397 H 481 V 420" class="edge" marker-end="url(#arrow)"/>
 <path d="M 560 397 H 639 V 420" class="edge" marker-end="url(#arrow)"/>
 <path d="M 639 516 V 542" class="edge" marker-end="url(#arrow)"/>
@@ -108,5 +108,5 @@
 <text x="787" y="711" class="title">Grafana</text>
 <text x="787" y="733" class="detail">Show traffic, p95 latency, and errors</text>
 <text x="773" y="821" class="detail">Metrics use route templates and status classes.</text>
-<text x="36" y="909" class="sub">Local demo uses PostgreSQL, MinIO, and mock OIDC. Semantic retrieval and Gemini are opt-in.</text>
+<text x="36" y="909" class="sub">The local quickstart simulates sign-in and uploads. Semantic retrieval and Gemini are opt-in.</text>
 </svg>
